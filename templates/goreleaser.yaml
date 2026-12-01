@@ -1,0 +1,63 @@
+# yaml-language-server: $schema=https://goreleaser.com/static/schema.json
+#
+# goreleasekit GoReleaser v2 template.
+#
+# Copy to .goreleaser.yaml at the root of your repository and adjust the two
+# CHANGE settings below. Everything else implements the goreleasekit release
+# contract shared with the updater and installer scripts:
+#
+#   - archives named BINARY_VERSION_OS_ARCH.tar.gz (.zip on Windows), where
+#     VERSION has no leading "v", with the executable at the archive root;
+#   - checksums.txt with SHA-256 hashes;
+#   - linux, darwin and windows on amd64 and arm64 with CGO disabled;
+#   - build metadata injected into github.com/cruffinoni/goreleasekit/buildinfo;
+#   - prereleases flagged automatically and "latest" controlled by the release
+#     workflow through GORELEASEKIT_MAKE_LATEST.
+version: 2
+
+# CHANGE: the binary name. It must match the "binary" input of the release
+# workflow and the name your updater and install scripts use.
+project_name: CHANGE_ME
+
+builds:
+  - id: binary
+    # CHANGE: the main package, for example ./cmd/CHANGE_ME.
+    main: .
+    binary: "{{ .ProjectName }}"
+    env:
+      - CGO_ENABLED=0
+    goos: [linux, darwin, windows]
+    goarch: [amd64, arm64]
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w
+      - -X github.com/cruffinoni/goreleasekit/buildinfo.version={{ .Version }}
+      - -X github.com/cruffinoni/goreleasekit/buildinfo.commit={{ .FullCommit }}
+      - -X github.com/cruffinoni/goreleasekit/buildinfo.date={{ .Date }}
+    mod_timestamp: "{{ .CommitTimestamp }}"
+
+archives:
+  - id: default
+    ids: [binary]
+    formats: [tar.gz]
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    wrap_in_directory: false
+
+checksum:
+  name_template: checksums.txt
+  algorithm: sha256
+
+snapshot:
+  version_template: "{{ .Version }}-snapshot"
+
+changelog:
+  use: git
+  sort: asc
+
+release:
+  prerelease: auto
+  make_latest: '{{ envOrDefault "GORELEASEKIT_MAKE_LATEST" "false" }}'

@@ -1,0 +1,52 @@
+# yaml-language-server: $schema=https://goreleaser.com/static/schema.json
+#
+# GoReleaser configuration of the hello example, generated from
+# templates/goreleaser.yaml. It implements the goreleasekit release contract.
+version: 2
+
+# The binary name; it matches the "binary" input of the release workflow and
+# the name used by the updater and install scripts.
+project_name: hello
+
+builds:
+  - id: binary
+    # In a consumer repository this is usually "." or ./cmd/NAME.
+    main: ./examples/hello
+    binary: "{{ .ProjectName }}"
+    env:
+      - CGO_ENABLED=0
+    goos: [linux, darwin, windows]
+    goarch: [amd64, arm64]
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w
+      - -X github.com/cruffinoni/goreleasekit/buildinfo.version={{ .Version }}
+      - -X github.com/cruffinoni/goreleasekit/buildinfo.commit={{ .FullCommit }}
+      - -X github.com/cruffinoni/goreleasekit/buildinfo.date={{ .Date }}
+    mod_timestamp: "{{ .CommitTimestamp }}"
+
+archives:
+  - id: default
+    ids: [binary]
+    formats: [tar.gz]
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    wrap_in_directory: false
+
+checksum:
+  name_template: checksums.txt
+  algorithm: sha256
+
+snapshot:
+  version_template: "{{ .Version }}-snapshot"
+
+changelog:
+  use: git
+  sort: asc
+
+release:
+  prerelease: auto
+  make_latest: '{{ envOrDefault "GORELEASEKIT_MAKE_LATEST" "false" }}'

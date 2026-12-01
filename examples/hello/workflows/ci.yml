@@ -1,0 +1,16 @@
+# Copy to .github/workflows/ci.yml in a consumer repository. The release
+# workflow waits for this workflow to succeed on the tagged commit.
+name: ci
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+permissions: {}
+
+jobs:
+  go:
+    uses: cruffinoni/goreleasekit/.github/workflows/go-ci.yml@v1
+    permissions:
+      contents: read

@@ -1,0 +1,219 @@
+# goreleasekit
+
+Shared release, distribution, installation and self-update tooling for Go
+CLIs whose releases are driven by Git tags and published on GitHub.
+
+goreleasekit gives every project the same contract and the same code:
+
+| Piece | What it does |
+| --- | --- |
+| [`semver`](semver) | Parses, validates, normalises and compares release versions. |
+| [`buildinfo`](buildinfo) | Exposes version, commit and build time from linker flags, falling back to Go build info. |
+| [`release`](release) | Artifact naming, supported platforms and latest-release discovery without the GitHub API. |
+| [`updater`](updater) | Downloads, verifies and safely replaces the running executable. |
+| [`installer`](installer) | Installs an executable into the per-user bin directory, optionally updating the Windows user PATH. |
+| [`.github/workflows/release.yml`](.github/workflows/release.yml) | Reusable, gated release workflow. |
+| [`.github/workflows/go-ci.yml`](.github/workflows/go-ci.yml) | Reusable cross-platform Go CI. |
+| [`templates/goreleaser.yaml`](templates/goreleaser.yaml) | GoReleaser v2 configuration implementing the contract. |
+| [`scripts/install.sh`](scripts/install.sh), [`scripts/install.ps1`](scripts/install.ps1) | Installers for Linux/macOS and Windows. |
+
+The Go packages depend only on the standard library, plus `golang.org/x/sys`
+on Windows for the registry. They do not depend on any CLI framework. Go 1.26
+or later is required.
+
+## The release contract
+
+- **Tags are the source of truth.** Releases come from tags `vMAJOR.MINOR.PATCH`
+  or `vMAJOR.MINOR.PATCH-PRERELEASE` (for example `v1.2.3`, `v1.3.0-rc.1`).
+  Build metadata (`+build`), leading zeros and malformed versions are rejected.
+  At user-facing inputs (`--version`, `Request.Version`) the `v` is optional.
+  One regular expression, [`semver.Pattern`](semver/semver.go), is shared by
+  the Go code, the workflow and both scripts. A test keeps them identical.
+- **Archives**: `BINARY_VERSION_OS_ARCH.tar.gz`, or `.zip` on Windows. `VERSION`
+  has no `v`. The executable (`BINARY` or `BINARY.exe`) sits at the archive root.
+- **Checksums**: `checksums.txt` lists the SHA-256 hash of every archive in
+  `sha256sum` format.
+- **Platforms**: linux, darwin and windows on amd64 and arm64, built with
+  `CGO_ENABLED=0`.
+- **Latest**: a stable release becomes GitHub's "latest" only if it is newer
+  than the current latest. Prereleases never become latest.
+- **Discovery**: the latest release is found from the
+  `https://github.com/OWNER/REPO/releases/latest` redirect. No token is needed
+  and the API rate limit does not apply.
+
+## Quick start
+
+1. Copy [`templates/goreleaser.yaml`](templates/goreleaser.yaml) to `.goreleaser.yaml`. Set `project_name` to your binary name and `main` to your main package.
+2. Add the two caller workflows from [`examples/hello/workflows`](examples/hello/workflows) to `.github/workflows/`.
+3. Wire the packages into your CLI (see below, or the full [example](examples/hello/main.go)).
+4. Copy [`scripts/install.sh`](scripts/install.sh) and [`scripts/install.ps1`](scripts/install.ps1). Set `DEFAULT_REPO` / `DEFAULT_BINARY` (`$DefaultRepo` / `$DefaultBinary`).
+5. Release: `git tag v1.0.0 && git push origin v1.0.0`.
+
+### Version command
+
+```go
+fmt.Println(buildinfo.Read()) // 1.2.3 (commit 0123456789ab, built 2026-01-02T03:04:05Z)
+```
+
+The template injects the values with
+`-X github.com/cruffinoni/goreleasekit/buildinfo.{version,commit,date}`. Plain
+`go build` and `go install` builds fall back to the module version and VCS
+stamps that the Go toolchain records.
+
+### Update command
+
+```go
+repo, _ := release.ParseRepository("acme/mytool")
+u, err := updater.New(repo, "mytool",
+	updater.WithProgress(func(p updater.Progress) { /* render p.Stage, p.Done, p.Total */ }),
+)
+if err != nil {
+	return err
+}
+res, err := u.Update(ctx, updater.Request{
+	Current: buildinfo.Read().Version, // required for default updates
+	Version: flagVersion,              // "" = latest stable; otherwise exact version
+})
+```
+
+- **Default update** (`Version == ""`): installs the latest stable release only
+  if it is newer than `Current`. It never downgrades. A development build
+  (`Current == "dev"`) fails with `ErrInvalidCurrentVersion`.
+- **Explicit version**: installs exactly that version. It may be a prerelease,
+  the current version (reinstall) or an older one (downgrade).
+- `Check` reports whether an update is available without downloading anything.
+
+Every update does the same steps in order:
+
+1. Download `checksums.txt` (at most 1 MiB).
+2. Download the archive with a size limit (`WithMaxArchiveSize`, default 256 MiB), hashing it as it streams.
+3. Verify SHA-256 before opening the archive.
+4. Extract only the executable. The whole archive is rejected if any entry is unsafe: absolute paths, `..`, backslashes, drive letters, links, devices, duplicates, or more than the size and entry limits.
+5. Write the executable to a temporary file next to the target and swap it in. Unix uses one atomic `rename`. Windows moves the running file to `NAME.old`, moves the new file in, and restores the backup on failure.
+
+If any step fails, the executable is left unchanged and temporary files are
+removed.
+
+On Windows, call `updater.RemoveBackup(exe)` at startup to delete the `.old`
+file left by the previous update. The OS keeps it locked while the old process
+runs.
+
+Calls respect context cancellation and an overall timeout (`WithTimeout`,
+default 10 minutes). You can inject the HTTP client (`WithHTTPClient`) and the
+base URL (`WithBaseURL`) for proxies, mirrors and tests. Errors wrap sentinels
+(`ErrChecksumMismatch`, `ErrUnsafeArchive`, `ErrAssetNotFound`, `ErrTooLarge`,
+`release.ErrNoRelease`, `release.ErrUnsupportedPlatform`, …) so you can check
+them with `errors.Is`.
+
+### Install command
+
+```go
+inst, err := installer.New("mytool",
+	installer.WithDir(flagDir),               // optional
+	installer.WithUserPathUpdate(flagAddPath), // Windows only
+)
+self, _ := os.Executable()
+res, err := inst.Install(self)
+fmt.Println("installed", res.Path)
+if !res.InPath && !res.PathUpdated {
+	fmt.Println(res.Dir, "is not in your PATH")
+}
+```
+
+Default directories are `$XDG_BIN_HOME` (when absolute), then `~/.local/bin`
+on Unix, and `%LOCALAPPDATA%\Programs\BINARY` on Windows. The scripts use the
+same defaults.
+
+### Installer scripts
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/OWNER/REPO/master/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/OWNER/REPO/master/install.sh | sh -s -- --version 1.3.0-rc.1 --dir /usr/local/bin
+```
+
+```powershell
+irm https://raw.githubusercontent.com/OWNER/REPO/master/install.ps1 | iex
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/OWNER/REPO/master/install.ps1))) -Version v1.3.0-rc.1 -AddToPath
+```
+
+The scripts follow the same rules as the updater:
+
+- same version pattern;
+- the latest release must be stable;
+- the archive must be listed exactly once in `checksums.txt` and match its SHA-256;
+- the same unsafe-entry rules apply;
+- the binary is installed atomically, or with backup/restore on Windows;
+- the installed path is printed.
+
+`GORELEASEKIT_BASE_URL` points them at a mirror.
+`GORELEASEKIT_MAX_DOWNLOAD_BYTES` (default 256 MiB) caps each download while
+it streams.
+
+## Release workflow
+
+The caller workflow, triggered by `push: tags: ["v*"]`:
+
+```yaml
+jobs:
+  release:
+    uses: cruffinoni/goreleasekit/.github/workflows/release.yml@v1
+    permissions:
+      contents: write
+      actions: read
+    with:
+      binary: mytool
+```
+
+The workflow publishes only after every gate passes:
+
+1. The event is a push that **created** a tag. Moved or force-updated tags are rejected.
+2. The tag is valid and has no release yet.
+3. The tagged commit is on `release-branch` (default `master`).
+4. The `ci-workflow` (default `ci.yml`) succeeded for that exact commit. The wait is bounded by `ci-timeout-minutes` (default 30) and a failed run stops the release.
+5. `goreleaser check` passes and a snapshot build produces every expected archive, listed in `checksums.txt`.
+6. On each `smoke-runners` entry, the snapshot archive is verified, extracted and run with `smoke-args` (default `--version`).
+7. GoReleaser publishes. `GORELEASEKIT_MAKE_LATEST` is set to `true` only for a stable version newer than the current latest.
+
+Inputs:
+
+| Input | Default |
+| --- | --- |
+| `binary` | required |
+| `release-branch` | `master` |
+| `ci-workflow` | `ci.yml` |
+| `ci-timeout-minutes` | `30` |
+| `go-version-file` | `go.mod` |
+| `goreleaser-version` | `~> v2` |
+| `goreleaser-config` | `.goreleaser.yaml` |
+| `smoke-args` | `--version` |
+| `smoke-runners` | linux/amd64, darwin/arm64, windows/amd64 |
+
+Add arm64 Linux or Windows runners to `smoke-runners` when your plan provides
+them.
+
+Permissions are least-privilege. Each job asks only for what it needs:
+`contents: read` and `actions: read` for the gates, `contents: write` only for
+the publish job. Publish jobs share a concurrency group so the "latest"
+decision cannot race. Push one release tag at a time: GitHub keeps at most one
+queued job per concurrency group.
+
+## Development
+
+```sh
+go test ./...
+go test -race ./...
+go vet ./...
+go build ./...
+gg-lint scan --fail-on info ./...
+```
+
+The tests do not use the network. Updater, installer-script and self-update
+tests run against an in-process fake of the GitHub release endpoints
+(`internal/releasetest`). Contract tests in `internal/contract`:
+
+- build the [example](examples/hello) with the template's linker flags and let it update itself;
+- run `install.sh` under `sh` and `dash` (and `install.ps1` on Windows);
+- validate the GoReleaser configurations when `goreleaser` is installed.
+
+See [MIGRATION.md](MIGRATION.md) to move an existing project onto
+goreleasekit.

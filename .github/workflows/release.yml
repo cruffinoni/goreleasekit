@@ -1,0 +1,375 @@
+# Reusable release workflow implementing the goreleasekit release contract.
+#
+# Call it from a workflow triggered by tag pushes:
+#
+#   on:
+#     push:
+#       tags: ["v*"]
+#   permissions: {}
+#   jobs:
+#     release:
+#       uses: cruffinoni/goreleasekit/.github/workflows/release.yml@v1
+#       permissions:
+#         contents: write
+#         actions: read
+#       with:
+#         binary: mytool
+#
+# Publication happens only when every gate passes: the push created a new,
+# valid version tag; the tagged commit belongs to the release branch; the CI
+# workflow succeeded for that exact commit; the GoReleaser configuration is
+# valid; and snapshot binaries extracted from the archives run on every smoke
+# test runner. Stable releases become "latest" only when they are newer than
+# the current latest release; prereleases never do.
+name: goreleasekit release
+
+on:
+  workflow_call:
+    inputs:
+      binary:
+        description: Binary name; must equal project_name in the GoReleaser configuration.
+        required: true
+        type: string
+      release-branch:
+        description: Branch that must contain the tagged commit.
+        type: string
+        default: master
+      ci-workflow:
+        description: File name of the CI workflow that must succeed for the tagged commit.
+        type: string
+        default: ci.yml
+      ci-timeout-minutes:
+        description: Maximum time to wait for the CI workflow.
+        type: number
+        default: 30
+      go-version-file:
+        description: File passed to actions/setup-go.
+        type: string
+        default: go.mod
+      goreleaser-version:
+        description: GoReleaser version constraint.
+        type: string
+        default: "~> v2"
+      goreleaser-config:
+        description: Path to the GoReleaser configuration.
+        type: string
+        default: .goreleaser.yaml
+      smoke-args:
+        description: Arguments passed to the binary during smoke tests; it must exit 0.
+        type: string
+        default: --version
+      smoke-runners:
+        description: JSON list of {runner, os, arch} objects used for smoke tests.
+        type: string
+        default: >-
+          [{"runner":"ubuntu-latest","os":"linux","arch":"amd64"},
+          {"runner":"macos-latest","os":"darwin","arch":"arm64"},
+          {"runner":"windows-latest","os":"windows","arch":"amd64"}]
+
+permissions: {}
+
+env:
+  # Keep in sync with semver.Pattern; a Go test enforces it.
+  SEMVER_PATTERN: '^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-((0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*))?$'
+
+jobs:
+  gate:
+    name: Release gates
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+      prerelease: ${{ steps.tag.outputs.prerelease }}
+    steps:
+      - name: Validate trigger and tag
+        id: tag
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          TAG: ${{ github.ref_name }}
+          CREATED: ${{ github.event.created }}
+          BEFORE: ${{ github.event.before }}
+          BINARY: ${{ inputs.binary }}
+        run: |
+          set -euo pipefail
+          if [[ "$EVENT_NAME" != push || "$REF_TYPE" != tag ]]; then
+            echo "::error::releases are published only from tag pushes (got $EVENT_NAME on $REF_TYPE)"
+            exit 1
+          fi
+          if [[ "$CREATED" != true || ! "$BEFORE" =~ ^0+$ ]]; then
+            echo "::error::tag $TAG was updated, not created; moving a release tag is rejected"
+            exit 1
+          fi
+          if [[ "$TAG" != v* || ! "$TAG" =~ $SEMVER_PATTERN ]]; then
+            echo "::error::tag $TAG is not a valid release version (vMAJOR.MINOR.PATCH[-PRERELEASE], no build metadata)"
+            exit 1
+          fi
+          if [[ ! "$BINARY" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+            echo "::error::invalid binary name $BINARY"
+            exit 1
+          fi
+          prerelease=false
+          [[ "$TAG" == *-* ]] && prerelease=true
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
+          echo "Releasing $TAG (prerelease: $prerelease)"
+
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Require the tagged commit on the release branch
+        env:
+          BRANCH: ${{ inputs.release-branch }}
+          SHA: ${{ github.sha }}
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin "+refs/heads/${BRANCH}:refs/remotes/origin/${BRANCH}"
+          tagged="$(git rev-parse "refs/tags/${TAG}^{commit}")"
+          if [[ "$tagged" != "$SHA" ]]; then
+            echo "::error::tag $TAG now points to $tagged, not the pushed commit $SHA"
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "$SHA" "origin/${BRANCH}"; then
+            echo "::error::commit $SHA of $TAG is not on branch $BRANCH"
+            exit 1
+          fi
+
+      - name: Reject an existing release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            echo "::error::a release for $TAG already exists"
+            exit 1
+          fi
+
+      - name: Wait for CI on the tagged commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.sha }}
+          WORKFLOW: ${{ inputs.ci-workflow }}
+          TIMEOUT_MINUTES: ${{ inputs.ci-timeout-minutes }}
+        run: |
+          set -euo pipefail
+          deadline=$(( $(date +%s) + TIMEOUT_MINUTES * 60 ))
+          while :; do
+            # The most recent run for this exact commit decides.
+            run="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/${WORKFLOW}/runs?head_sha=${SHA}&per_page=100" \
+              --jq '[.workflow_runs[] | select(.event != "pull_request")] | sort_by(.created_at) | last | if . == null then "" else "\(.status)|\(.conclusion // "")|\(.html_url)" end')"
+            IFS='|' read -r status conclusion url <<< "$run" || true
+            if [[ "${status:-}" == completed ]]; then
+              if [[ "$conclusion" == success ]]; then
+                echo "CI succeeded: $url"
+                exit 0
+              fi
+              echo "::error::CI workflow $WORKFLOW concluded '$conclusion' for $SHA: $url"
+              exit 1
+            fi
+            if (( $(date +%s) >= deadline )); then
+              echo "::error::CI workflow $WORKFLOW did not succeed for $SHA within ${TIMEOUT_MINUTES} minutes (status: ${status:-not started})"
+              exit 1
+            fi
+            echo "Waiting for $WORKFLOW on $SHA (status: ${status:-not started})"
+            sleep 20
+          done
+
+  snapshot:
+    name: Validate and build snapshot
+    needs: gate
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: ${{ inputs.go-version-file }}
+
+      - name: Check GoReleaser configuration
+        uses: goreleaser/goreleaser-action@v6
+        with:
+          distribution: goreleaser
+          version: ${{ inputs.goreleaser-version }}
+          args: check --config ${{ inputs.goreleaser-config }}
+
+      - name: Build snapshot
+        uses: goreleaser/goreleaser-action@v6
+        with:
+          distribution: goreleaser
+          version: ${{ inputs.goreleaser-version }}
+          args: release --snapshot --clean --config ${{ inputs.goreleaser-config }}
+        env:
+          # Another tag may point to the same commit; build exactly this one.
+          GORELEASER_CURRENT_TAG: ${{ needs.gate.outputs.tag }}
+
+      - name: Verify artifact names and checksums
+        env:
+          BINARY: ${{ inputs.binary }}
+          TAG: ${{ needs.gate.outputs.tag }}
+        run: |
+          set -euo pipefail
+          cd dist
+          version="${TAG#v}-snapshot"
+          for os in linux darwin windows; do
+            for arch in amd64 arm64; do
+              ext=tar.gz
+              [[ "$os" == windows ]] && ext=zip
+              name="${BINARY}_${version}_${os}_${arch}.${ext}"
+              if [[ ! -f "$name" ]]; then
+                echo "::error::missing archive $name; check project_name and archives.name_template"
+                exit 1
+              fi
+              grep -Eq "^[0-9a-f]{64}  ${name}\$" checksums.txt || { echo "::error::$name not listed in checksums.txt"; exit 1; }
+            done
+          done
+          sha256sum --check --strict checksums.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: goreleasekit-snapshot
+          path: |
+            dist/*.tar.gz
+            dist/*.zip
+            dist/checksums.txt
+          if-no-files-found: error
+          retention-days: 3
+
+  smoke:
+    name: Smoke test ${{ matrix.os }}/${{ matrix.arch }}
+    needs: [gate, snapshot]
+    runs-on: ${{ matrix.runner }}
+    permissions: {}
+    strategy:
+      fail-fast: true
+      matrix:
+        include: ${{ fromJSON(inputs.smoke-runners) }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: goreleasekit-snapshot
+          path: dist
+
+      - name: Verify, extract and run
+        shell: bash
+        env:
+          BINARY: ${{ inputs.binary }}
+          TAG: ${{ needs.gate.outputs.tag }}
+          TARGET_OS: ${{ matrix.os }}
+          TARGET_ARCH: ${{ matrix.arch }}
+          SMOKE_ARGS: ${{ inputs.smoke-args }}
+        run: |
+          set -euo pipefail
+          cd dist
+          version="${TAG#v}-snapshot"
+          if [[ "$TARGET_OS" == windows ]]; then
+            archive="${BINARY}_${version}_${TARGET_OS}_${TARGET_ARCH}.zip"
+            exe="${BINARY}.exe"
+          else
+            archive="${BINARY}_${version}_${TARGET_OS}_${TARGET_ARCH}.tar.gz"
+            exe="${BINARY}"
+          fi
+          expected="$(awk -v f="$archive" '$2 == f { print $1 }' checksums.txt)"
+          if command -v sha256sum > /dev/null; then
+            actual="$(sha256sum "$archive" | awk '{print $1}')"
+          else
+            actual="$(shasum -a 256 "$archive" | awk '{print $1}')"
+          fi
+          if [[ -z "$expected" || "$expected" != "$actual" ]]; then
+            echo "::error::checksum mismatch for $archive"
+            exit 1
+          fi
+          mkdir extracted
+          if [[ "$TARGET_OS" == windows ]]; then
+            pwsh -NoProfile -Command "Expand-Archive -LiteralPath '$archive' -DestinationPath extracted"
+          else
+            tar -xzf "$archive" -C extracted
+          fi
+          if [[ ! -f "extracted/$exe" ]]; then
+            echo "::error::$archive does not contain $exe at its root"
+            exit 1
+          fi
+          read -r -a args <<< "$SMOKE_ARGS"
+          "./extracted/$exe" ${args[@]+"${args[@]}"}
+
+  publish:
+    name: Publish release
+    needs: [gate, smoke]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    # Serialise publications so the "latest" decision cannot race.
+    concurrency:
+      group: goreleasekit-publish-${{ github.repository }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: ${{ inputs.go-version-file }}
+
+      - name: Decide whether the release becomes latest
+        id: latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.gate.outputs.tag }}
+          PRERELEASE: ${{ needs.gate.outputs.prerelease }}
+        run: |
+          set -euo pipefail
+          if [[ "$PRERELEASE" == true ]]; then
+            echo "make_latest=false" >> "$GITHUB_OUTPUT"
+            echo "$TAG is a prerelease and never becomes latest"
+            exit 0
+          fi
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            echo "::error::a release for $TAG already exists"
+            exit 1
+          fi
+          current="$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq .tag_name 2> /dev/null || true)"
+          make_latest=true
+          if [[ -n "$current" ]]; then
+            if [[ ! "$current" =~ $SEMVER_PATTERN ]]; then
+              echo "::warning::current latest release $current is not a version; $TAG will not be marked latest"
+              make_latest=false
+            else
+              # Compare MAJOR.MINOR.PATCH numerically; a stable tag outranks a
+              # prerelease with the same core.
+              IFS=. read -r a1 a2 a3 <<< "$(sed -E 's/^v//; s/-.*//' <<< "$TAG")"
+              IFS=. read -r b1 b2 b3 <<< "$(sed -E 's/^v//; s/-.*//' <<< "$current")"
+              if (( 10#$a1 < 10#$b1 || (10#$a1 == 10#$b1 && (10#$a2 < 10#$b2 || (10#$a2 == 10#$b2 && 10#$a3 < 10#$b3))) )); then
+                make_latest=false
+              elif [[ "$a1.$a2.$a3" == "$b1.$b2.$b3" && "$current" != *-* ]]; then
+                make_latest=false
+              fi
+            fi
+          fi
+          echo "make_latest=$make_latest" >> "$GITHUB_OUTPUT"
+          echo "Current latest: ${current:-none}; mark $TAG as latest: $make_latest"
+
+      - name: Publish with GoReleaser
+        uses: goreleaser/goreleaser-action@v6
+        with:
+          distribution: goreleaser
+          version: ${{ inputs.goreleaser-version }}
+          args: release --clean --config ${{ inputs.goreleaser-config }}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GORELEASEKIT_MAKE_LATEST: ${{ steps.latest.outputs.make_latest }}
+          GORELEASER_CURRENT_TAG: ${{ needs.gate.outputs.tag }}

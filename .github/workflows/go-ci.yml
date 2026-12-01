@@ -1,0 +1,70 @@
+# Reusable cross-platform Go CI: formatting, vet, build, tests and race tests
+# on Linux, macOS and Windows.
+#
+#   jobs:
+#     go:
+#       uses: cruffinoni/goreleasekit/.github/workflows/go-ci.yml@v1
+#       permissions:
+#         contents: read
+name: goreleasekit go ci
+
+on:
+  workflow_call:
+    inputs:
+      go-version-file:
+        description: File passed to actions/setup-go.
+        type: string
+        default: go.mod
+      runners:
+        description: JSON list of runner labels.
+        type: string
+        default: '["ubuntu-latest", "macos-latest", "windows-latest"]'
+      race:
+        description: Run tests with the race detector.
+        type: boolean
+        default: true
+
+permissions: {}
+
+jobs:
+  test:
+    name: Go (${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: ${{ fromJSON(inputs.runners) }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: ${{ inputs.go-version-file }}
+
+      - name: Check formatting
+        if: runner.os == 'Linux'
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "::error::gofmt needed for: $unformatted"
+            exit 1
+          fi
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Build
+        run: go build ./...
+
+      - name: Test
+        run: go test ./...
+
+      - name: Test with race detector
+        if: inputs.race
+        env:
+          CGO_ENABLED: "1"
+        run: go test -race ./...

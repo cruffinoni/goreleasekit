@@ -1,0 +1,20 @@
+# Copy to .github/workflows/release.yml in a consumer repository.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions: {}
+
+jobs:
+  release:
+    uses: cruffinoni/goreleasekit/.github/workflows/release.yml@v1
+    permissions:
+      contents: write
+      actions: read
+    with:
+      binary: hello
+      release-branch: master
+      ci-workflow: ci.yml
+      smoke-args: version
