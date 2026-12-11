@@ -3,7 +3,7 @@
 #
 #   jobs:
 #     go:
-#       uses: cruffinoni/goreleasekit/.github/workflows/go-ci.yml@v1
+#       uses: cruffinoni/goreleasekit/.github/workflows/go-ci.yml@v0.0.1
 #       permissions:
 #         contents: read
 name: goreleasekit go ci
@@ -37,11 +37,11 @@ jobs:
       matrix:
         runner: ${{ fromJSON(inputs.runners) }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
 
-      - uses: actions/setup-go@v6
+      - uses: actions/setup-go@v7.1.0
         with:
           go-version-file: ${{ inputs.go-version-file }}
 
