@@ -26,7 +26,10 @@ func buildHello(t *testing.T, goTool, version, outDir string) string {
 		"-X", buildinfoPkg + ".commit=0123456789abcdef0123456789abcdef01234567",
 		"-X", buildinfoPkg + ".date=2026-01-02T03:04:05Z",
 	}, " ")
-	cmd := exec.CommandContext(t.Context(), goTool, "build", "-trimpath", "-ldflags", ldflags, "-o", out, "./examples/hello")
+	// -buildvcs=false keeps the linker-injected commit and date authoritative
+	// even when the work tree has uncommitted changes, which would otherwise
+	// add a "-dirty" marker that the release build never has.
+	cmd := exec.CommandContext(t.Context(), goTool, "build", "-buildvcs=false", "-trimpath", "-ldflags", ldflags, "-o", out, "./examples/hello")
 	cmd.Dir = repoRoot(t)
 	cmd.Env = append(os.Environ(), "CGO_ENABLED=0")
 	if b, err := cmd.CombinedOutput(); err != nil {
