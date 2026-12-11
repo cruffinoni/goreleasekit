@@ -18,7 +18,7 @@ goreleasekit gives every project the same contract and the same code:
 | [`scripts/install.sh`](scripts/install.sh), [`scripts/install.ps1`](scripts/install.ps1) | Installers for Linux/macOS and Windows. |
 
 The Go packages depend only on the standard library, plus `golang.org/x/sys`
-on Windows for the registry. They do not depend on any CLI framework. Go 1.26
+on Windows for the registry. They do not depend on any CLI framework. Go 1.27
 or later is required.
 
 ## The release contract
@@ -33,8 +33,10 @@ or later is required.
   has no `v`. The executable (`BINARY` or `BINARY.exe`) sits at the archive root.
 - **Checksums**: `checksums.txt` lists the SHA-256 hash of every archive in
   `sha256sum` format.
-- **Platforms**: linux, darwin and windows on amd64 and arm64, built with
-  `CGO_ENABLED=0`.
+- **Platforms**: by default linux, darwin and windows on amd64 and arm64, built
+  with `CGO_ENABLED=0`. A project may publish a subset: set `platforms` on the
+  release workflow and the same `goos` values in its GoReleaser configuration.
+  Both architectures are required for every selected operating system.
 - **Latest**: a stable release becomes GitHub's "latest" only if it is newer
   than the current latest. Prereleases never become latest.
 - **Discovery**: the latest release is found from the
@@ -43,8 +45,8 @@ or later is required.
 
 ## Quick start
 
-1. Copy [`templates/goreleaser.yaml`](templates/goreleaser.yaml) to `.goreleaser.yaml`. Set `project_name` to your binary name and `main` to your main package.
-2. Add the two caller workflows from [`examples/hello/workflows`](examples/hello/workflows) to `.github/workflows/`.
+1. Copy [`templates/goreleaser.yaml`](templates/goreleaser.yaml) to `.goreleaser.yaml`. Edit the values marked EDIT: `project_name` (your binary name), `builds[0].main` (your main package) and `builds[0].goos` (only when you do not ship linux, darwin and windows).
+2. Add the two caller workflows from [`examples/hello/workflows`](examples/hello/workflows) to `.github/workflows/`. They call goreleasekit at `@v0.0.1`; pin a commit SHA instead if you need an unreleased change.
 3. Wire the packages into your CLI (see below, or the full [example](examples/hello/main.go)).
 4. Copy [`scripts/install.sh`](scripts/install.sh) and [`scripts/install.ps1`](scripts/install.ps1). Set `DEFAULT_REPO` / `DEFAULT_BINARY` (`$DefaultRepo` / `$DefaultBinary`).
 5. Release: `git tag v1.0.0 && git push origin v1.0.0`.
@@ -126,6 +128,9 @@ same defaults.
 
 ### Installer scripts
 
+Replace `OWNER/REPO` below with the repository that hosts your copies of the
+scripts.
+
 ```sh
 curl -fsSL https://raw.githubusercontent.com/OWNER/REPO/master/install.sh | sh
 curl -fsSL https://raw.githubusercontent.com/OWNER/REPO/master/install.sh | sh -s -- --version 1.3.0-rc.1 --dir /usr/local/bin
@@ -156,7 +161,7 @@ The caller workflow, triggered by `push: tags: ["v*"]`:
 ```yaml
 jobs:
   release:
-    uses: cruffinoni/goreleasekit/.github/workflows/release.yml@v1
+    uses: cruffinoni/goreleasekit/.github/workflows/release.yml@v0.0.1
     permissions:
       contents: write
       actions: read
@@ -170,7 +175,7 @@ The workflow publishes only after every gate passes:
 2. The tag is valid and has no release yet.
 3. The tagged commit is on `release-branch` (default `master`).
 4. The `ci-workflow` (default `ci.yml`) succeeded for that exact commit. The wait is bounded by `ci-timeout-minutes` (default 30) and a failed run stops the release.
-5. `goreleaser check` passes and a snapshot build produces every expected archive, listed in `checksums.txt`.
+5. `goreleaser check` passes and a snapshot build produces both architectures for every selected platform, listed in `checksums.txt`.
 6. On each `smoke-runners` entry, the snapshot archive is verified, extracted and run with `smoke-args` (default `--version`).
 7. GoReleaser publishes. `GORELEASEKIT_MAKE_LATEST` is set to `true` only for a stable version newer than the current latest.
 
@@ -186,10 +191,24 @@ Inputs:
 | `goreleaser-version` | `~> v2` |
 | `goreleaser-config` | `.goreleaser.yaml` |
 | `smoke-args` | `--version` |
-| `smoke-runners` | linux/amd64, darwin/arm64, windows/amd64 |
+| `platforms` | `["linux", "darwin", "windows"]` |
+| `smoke-runners` | one hosted runner per selected platform |
 
-Add arm64 Linux or Windows runners to `smoke-runners` when your plan provides
-them.
+`platforms` accepts a non-empty subset of `linux`, `darwin` and `windows`. The
+GoReleaser configuration must build the same `goos` values; the snapshot gate
+rejects a missing archive or a platform outside the selection. A Unix-only
+project, for example, uses:
+
+```yaml
+    with:
+      binary: mytool
+      platforms: '["linux", "darwin"]'
+```
+
+When `smoke-runners` is empty, the workflow derives one runner per selected
+platform (linux/amd64, darwin/arm64, windows/amd64). Pass an explicit JSON list
+of `{runner, os, arch}` objects to change the runners or architectures; every
+selected platform must be covered, and no entry may use an unselected platform.
 
 Permissions are least-privilege. Each job asks only for what it needs:
 `contents: read` and `actions: read` for the gates, `contents: write` only for

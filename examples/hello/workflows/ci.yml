@@ -11,6 +11,6 @@ permissions: {}
 
 jobs:
   go:
-    uses: cruffinoni/goreleasekit/.github/workflows/go-ci.yml@v1
+    uses: cruffinoni/goreleasekit/.github/workflows/go-ci.yml@v0.0.1
     permissions:
       contents: read
