@@ -310,7 +310,7 @@ jobs:
           # goreleasekit:begin-archive-verification
           cd dist
           version="${TAG#v}-snapshot"
-          for os in $(jq -r '.[]' <<< "$PLATFORMS"); do
+          for os in $(jq -r '.[]' <<< "$PLATFORMS" | tr -d '\r'); do
             for arch in amd64 arm64; do
               ext=tar.gz
               [[ "$os" == windows ]] && ext=zip
