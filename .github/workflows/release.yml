@@ -8,7 +8,7 @@
 #   permissions: {}
 #   jobs:
 #     release:
-#       uses: cruffinoni/goreleasekit/.github/workflows/release.yml@v1
+#       uses: cruffinoni/goreleasekit/.github/workflows/release.yml@v0.0.1
 #       permissions:
 #         contents: write
 #         actions: read
@@ -21,6 +21,12 @@
 # valid; and snapshot binaries extracted from the archives run on every smoke
 # test runner. Stable releases become "latest" only when they are newer than
 # the current latest release; prereleases never do.
+#
+# `platforms` narrows the published operating systems to a non-empty subset of
+# linux, darwin and windows; it must match the `goos` values of the GoReleaser
+# configuration. Both architectures (amd64 and arm64) are required for every
+# selected operating system. `smoke-runners` defaults to one hosted runner per
+# selected platform.
 name: goreleasekit release
 
 on:
@@ -58,13 +64,18 @@ on:
         description: Arguments passed to the binary during smoke tests; it must exit 0.
         type: string
         default: --version
-      smoke-runners:
-        description: JSON list of {runner, os, arch} objects used for smoke tests.
+      platforms:
+        description: >-
+          JSON list of operating systems to publish: a non-empty subset of
+          linux, darwin and windows. GoReleaser `goos` must match.
         type: string
-        default: >-
-          [{"runner":"ubuntu-latest","os":"linux","arch":"amd64"},
-          {"runner":"macos-latest","os":"darwin","arch":"arm64"},
-          {"runner":"windows-latest","os":"windows","arch":"amd64"}]
+        default: '["linux", "darwin", "windows"]'
+      smoke-runners:
+        description: >-
+          JSON list of {runner, os, arch} objects used for smoke tests. When
+          empty, one hosted runner is derived per selected platform.
+        type: string
+        default: ""
 
 permissions: {}
 
@@ -82,6 +93,8 @@ jobs:
     outputs:
       tag: ${{ steps.tag.outputs.tag }}
       prerelease: ${{ steps.tag.outputs.prerelease }}
+      platforms: ${{ steps.platforms.outputs.platforms }}
+      smoke-runners: ${{ steps.platforms.outputs.smoke-runners }}
     steps:
       - name: Validate trigger and tag
         id: tag
@@ -116,7 +129,79 @@ jobs:
           echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
           echo "Releasing $TAG (prerelease: $prerelease)"
 
-      - uses: actions/checkout@v5
+      - name: Validate platform selection
+        id: platforms
+        env:
+          PLATFORMS: ${{ inputs.platforms }}
+          SMOKE_RUNNERS: ${{ inputs.smoke-runners }}
+        run: |
+          set -euo pipefail
+          # goreleasekit:begin-platform-validation
+          fail() {
+            echo "::error::$1"
+            exit 1
+          }
+
+          if ! jq -e 'type == "array"' <<< "$PLATFORMS" > /dev/null 2>&1; then
+            fail "platforms must be a JSON array, got: $PLATFORMS"
+          fi
+          if [[ "$(jq 'length' <<< "$PLATFORMS")" -eq 0 ]]; then
+            fail "platforms must not be empty; list at least one of linux, darwin, windows"
+          fi
+          if [[ "$(jq '[.[] | select(type != "string")] | length' <<< "$PLATFORMS")" -ne 0 ]]; then
+            fail "platforms must contain only strings, got: $PLATFORMS"
+          fi
+          unsupported="$(jq -r '[.[] | select(. as $os | (["linux", "darwin", "windows"] | index($os)) == null)] | unique | join(", ")' <<< "$PLATFORMS")"
+          if [[ -n "$unsupported" ]]; then
+            fail "unsupported platforms: $unsupported (allowed: linux, darwin, windows)"
+          fi
+          if [[ "$(jq 'length - (unique | length)' <<< "$PLATFORMS")" -ne 0 ]]; then
+            fail "platforms must not contain duplicates, got: $PLATFORMS"
+          fi
+          platforms="$(jq -c . <<< "$PLATFORMS")"
+
+          if [[ -z "${SMOKE_RUNNERS//[[:space:]]/}" ]]; then
+            smoke="$(jq -cn --argjson platforms "$platforms" '
+              [ $platforms[] as $os
+                | {linux: ["ubuntu-latest", "amd64"], darwin: ["macos-latest", "arm64"], windows: ["windows-latest", "amd64"]}[$os] as $target
+                | {runner: $target[0], os: $os, arch: $target[1]} ]')"
+          else
+            if ! jq -e 'type == "array"' <<< "$SMOKE_RUNNERS" > /dev/null 2>&1; then
+              fail "smoke-runners must be a JSON array, got: $SMOKE_RUNNERS"
+            fi
+            if [[ "$(jq 'length' <<< "$SMOKE_RUNNERS")" -eq 0 ]]; then
+              fail "smoke-runners must not be empty; omit it to derive one runner per selected platform"
+            fi
+            if jq -e 'any(.[]; type != "object")' <<< "$SMOKE_RUNNERS" > /dev/null; then
+              fail "each smoke-runners entry must be an object with runner, os and arch"
+            fi
+            if jq -e 'any(.[]; ((.runner | type) != "string") or (.runner == "") or ((.os | type) != "string") or ((.arch | type) != "string"))' <<< "$SMOKE_RUNNERS" > /dev/null; then
+              fail "each smoke-runners entry needs a non-empty runner plus string os and arch"
+            fi
+            unselected="$(jq -r --argjson platforms "$platforms" '[.[] | .os | select(. as $os | ($platforms | index($os)) == null)] | unique | join(", ")' <<< "$SMOKE_RUNNERS")"
+            if [[ -n "$unselected" ]]; then
+              fail "smoke-runners use operating systems outside platforms: $unselected"
+            fi
+            unsupported_arch="$(jq -r '[.[] | .arch | select(. as $arch | (["amd64", "arm64"] | index($arch)) == null)] | unique | join(", ")' <<< "$SMOKE_RUNNERS")"
+            if [[ -n "$unsupported_arch" ]]; then
+              fail "unsupported smoke-runners architectures: $unsupported_arch (allowed: amd64, arm64)"
+            fi
+            if [[ "$(jq 'length - (unique_by([.runner, .os, .arch]) | length)' <<< "$SMOKE_RUNNERS")" -ne 0 ]]; then
+              fail "smoke-runners must not contain duplicate runner/os/arch entries"
+            fi
+            missing="$(jq -r --argjson platforms "$platforms" '$platforms - ([.[].os] | unique) | join(", ")' <<< "$SMOKE_RUNNERS")"
+            if [[ -n "$missing" ]]; then
+              fail "smoke-runners do not cover selected platforms: $missing"
+            fi
+            smoke="$(jq -c . <<< "$SMOKE_RUNNERS")"
+          fi
+          echo "platforms=$platforms" >> "$GITHUB_OUTPUT"
+          echo "smoke-runners=$smoke" >> "$GITHUB_OUTPUT"
+          echo "Selected platforms: $platforms"
+          echo "Smoke matrix: $smoke"
+          # goreleasekit:end-platform-validation
+
+      - uses: actions/checkout@v7.0.1
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
@@ -188,25 +273,25 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7.0.1
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
 
-      - uses: actions/setup-go@v6
+      - uses: actions/setup-go@v7.1.0
         with:
           go-version-file: ${{ inputs.go-version-file }}
 
       - name: Check GoReleaser configuration
-        uses: goreleaser/goreleaser-action@v6
+        uses: goreleaser/goreleaser-action@v7.3.0
         with:
           distribution: goreleaser
           version: ${{ inputs.goreleaser-version }}
           args: check --config ${{ inputs.goreleaser-config }}
 
       - name: Build snapshot
-        uses: goreleaser/goreleaser-action@v6
+        uses: goreleaser/goreleaser-action@v7.3.0
         with:
           distribution: goreleaser
           version: ${{ inputs.goreleaser-version }}
@@ -219,25 +304,31 @@ jobs:
         env:
           BINARY: ${{ inputs.binary }}
           TAG: ${{ needs.gate.outputs.tag }}
+          PLATFORMS: ${{ needs.gate.outputs.platforms }}
         run: |
           set -euo pipefail
+          # goreleasekit:begin-archive-verification
           cd dist
           version="${TAG#v}-snapshot"
-          for os in linux darwin windows; do
+          for os in $(jq -r '.[]' <<< "$PLATFORMS"); do
             for arch in amd64 arm64; do
               ext=tar.gz
               [[ "$os" == windows ]] && ext=zip
               name="${BINARY}_${version}_${os}_${arch}.${ext}"
               if [[ ! -f "$name" ]]; then
-                echo "::error::missing archive $name; check project_name and archives.name_template"
+                echo "::error::missing archive $name for platform $os/$arch; make the GoReleaser goos values match the platforms input"
                 exit 1
               fi
-              grep -Eq "^[0-9a-f]{64}  ${name}\$" checksums.txt || { echo "::error::$name not listed in checksums.txt"; exit 1; }
+              if ! awk -v file="$name" '$2 == file { found = 1 } END { exit !found }' checksums.txt; then
+                echo "::error::$name not listed in checksums.txt"
+                exit 1
+              fi
             done
           done
           sha256sum --check --strict checksums.txt
+          # goreleasekit:end-archive-verification
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7.0.2
         with:
           name: goreleasekit-snapshot
           path: |
@@ -255,9 +346,9 @@ jobs:
     strategy:
       fail-fast: true
       matrix:
-        include: ${{ fromJSON(inputs.smoke-runners) }}
+        include: ${{ fromJSON(needs.gate.outputs.smoke-runners) }}
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8.0.2
         with:
           name: goreleasekit-snapshot
           path: dist
@@ -315,13 +406,13 @@ jobs:
       group: goreleasekit-publish-${{ github.repository }}
       cancel-in-progress: false
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7.0.1
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
 
-      - uses: actions/setup-go@v6
+      - uses: actions/setup-go@v7.1.0
         with:
           go-version-file: ${{ inputs.go-version-file }}
 
@@ -364,7 +455,7 @@ jobs:
           echo "Current latest: ${current:-none}; mark $TAG as latest: $make_latest"
 
       - name: Publish with GoReleaser
-        uses: goreleaser/goreleaser-action@v6
+        uses: goreleaser/goreleaser-action@v7.3.0
         with:
           distribution: goreleaser
           version: ${{ inputs.goreleaser-version }}
