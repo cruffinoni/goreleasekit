@@ -13,7 +13,7 @@ goreleasekit expects:
 | Tags | `v1.2.3` or `v1.2.3-rc.1`, without build metadata |
 | Archives | `BINARY_VERSION_OS_ARCH.tar.gz`, `.zip` on Windows, `VERSION` without `v`, executable at the archive root |
 | Checksums | `checksums.txt`, SHA-256, `sha256sum` format |
-| Platforms | linux, darwin, windows × amd64, arm64, `CGO_ENABLED=0` |
+| Platforms | linux, darwin, windows (or a subset) × amd64, arm64, `CGO_ENABLED=0` |
 
 If your existing releases use other names, the new updater cannot install them
 and old clients cannot install new releases. Choose one option:
@@ -28,7 +28,7 @@ and old clients cannot install new releases. Choose one option:
 ## 2. Replace the GoReleaser configuration
 
 1. Copy `templates/goreleaser.yaml` over `.goreleaser.yaml`.
-2. Set `project_name` to the binary name and `builds[0].main` to the main package.
+2. Edit `project_name` (the binary name), `builds[0].main` (the main package) and, if you do not publish every platform, `builds[0].goos`. The workflow's `platforms` input must list the same operating systems.
 3. Re-apply only what is specific to your project, such as extra `files`, Homebrew taps or signing.
 4. Keep `archives.name_template`, `checksum`, `formats`, `release.prerelease` and `release.make_latest` as they are. They are the contract.
 5. Add `dist/` to `.gitignore`.
@@ -87,13 +87,13 @@ should tell users to pass an explicit version
 ## 6. Replace the workflows
 
 1. Rename your CI workflow file to `ci.yml`, or pass `ci-workflow: <file>`. Make sure it runs on pushes to the release branch: the release waits for a successful run on the tagged commit. You can use `go-ci.yml` (see `examples/hello/workflows/ci.yml`).
-2. Replace the release workflow with `examples/hello/workflows/release.yml` and set `binary`, `release-branch` and `smoke-args`. The smoke command must exit 0 without network access or configuration. `--version` or `version` is typical.
+2. Replace the release workflow with `examples/hello/workflows/release.yml` and set `binary`, `release-branch`, `smoke-args` and, when needed, `platforms`. The smoke command must exit 0 without network access or configuration. `--version` or `version` is typical.
 3. Remove any token or permission the old workflow needed beyond `contents: write` and `actions: read`.
 
 ## 7. Test the migration
 
 1. Run your tests, plus a local `goreleaser release --snapshot --clean`.
 2. Merge, then push a prerelease tag: `git tag v1.5.0-rc.1 && git push origin v1.5.0-rc.1`.
-3. Check that the release is marked as a prerelease and **not** latest, and that `checksums.txt` and all six archives are attached.
+3. Check that the release is marked as a prerelease and **not** latest, and that `checksums.txt` and both architectures of every selected platform are attached.
 4. From the previous version, run `mytool update --version v1.5.0-rc.1`. Then run `install.sh --version 1.5.0-rc.1` and `install.ps1 -Version 1.5.0-rc.1`.
 5. Push the stable tag. Check that it becomes latest and that a default `mytool update` picks it up.
