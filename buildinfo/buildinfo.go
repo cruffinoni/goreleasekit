@@ -11,6 +11,10 @@
 // The GoReleaser template shipped with goreleasekit sets these flags. When a
 // value is not injected, for example after go install or go build, Read falls
 // back to the module version and VCS settings recorded by the Go toolchain.
+//
+// IsRelease tells a published release binary apart from a development, local
+// or GoReleaser snapshot build. Update notices should only be shown when it
+// returns true.
 package buildinfo
 
 import (
@@ -29,9 +33,10 @@ const DevVersion = "dev"
 // Linker-injected values. They are written only by the Go linker through -X
 // flags and never modified at run time.
 var (
-	version string
-	commit  string
-	date    string
+	version  string
+	commit   string
+	date     string
+	snapshot string
 )
 
 // Injected holds the raw values set through -X linker flags. Empty fields
@@ -40,6 +45,9 @@ type Injected struct {
 	Version string
 	Commit  string
 	Date    string
+	// Snapshot is "true" for a GoReleaser snapshot build, which carries a
+	// version no release was ever published under.
+	Snapshot string
 }
 
 // Info is the resolved build metadata of a binary.
@@ -54,8 +62,15 @@ type Info struct {
 	Date time.Time
 	// Modified reports whether the toolchain recorded uncommitted changes.
 	Modified bool
+	// Snapshot reports whether the linker marked the build as a GoReleaser
+	// snapshot, which is not published as a release.
+	Snapshot bool
 	// GoVersion is the toolchain that built the binary, when known.
 	GoVersion string
+
+	// injected records whether Version came from the linker rather than from
+	// the module information the Go toolchain records.
+	injected bool
 }
 
 func parseDate(s string) time.Time {
@@ -104,6 +119,23 @@ func (i Info) SemVer() (semver.Version, error) {
 	return v, nil
 }
 
+// IsRelease reports whether the binary was built as a release: the linker
+// injected a valid release version, the linker did not mark the build as a
+// snapshot, and the Go toolchain did not record uncommitted changes.
+//
+// Development and local builds (go build, go run, go test) and GoReleaser
+// snapshot builds return false. A module version recorded by go install
+// pkg@vX.Y.Z is not enough on its own: only the release pipeline injects the
+// linker flags, so only its binaries are treated as releases. An Info value
+// assembled by hand is therefore never a release build.
+func (i Info) IsRelease() bool {
+	if !i.injected || i.Snapshot || i.Modified {
+		return false
+	}
+	_, err := i.SemVer()
+	return err == nil
+}
+
 // String formats the metadata on one line, for example
 // "1.2.3 (commit 0123456789ab, built 2026-01-02T03:04:05Z)".
 func (i Info) String() string {
@@ -135,6 +167,8 @@ func Resolve(injected Injected, bi *debug.BuildInfo) Info {
 		Commit:   firstNonEmpty(injected.Commit, setting(bi, "vcs.revision")),
 		Date:     parseDate(firstNonEmpty(injected.Date, setting(bi, "vcs.time"))),
 		Modified: setting(bi, "vcs.modified") == "true",
+		Snapshot: strings.EqualFold(strings.TrimSpace(injected.Snapshot), "true"),
+		injected: strings.TrimSpace(injected.Version) != "",
 	}
 	if bi != nil {
 		info.GoVersion = bi.GoVersion
@@ -148,5 +182,11 @@ func Read() Info {
 	if !ok {
 		bi = nil
 	}
-	return Resolve(Injected{Version: version, Commit: commit, Date: date}, bi)
+	return Resolve(Injected{Version: version, Commit: commit, Date: date, Snapshot: snapshot}, bi)
+}
+
+// IsRelease reports whether the running binary was built as a release. See
+// Info.IsRelease for the exact conditions.
+func IsRelease() bool {
+	return Read().IsRelease()
 }
