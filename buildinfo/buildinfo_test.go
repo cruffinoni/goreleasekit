@@ -22,6 +22,19 @@ func vcsBuildInfo(mainVersion string) *debug.BuildInfo {
 	}
 }
 
+// cleanBuildInfo is vcsBuildInfo without the uncommitted-changes marker.
+func cleanBuildInfo(mainVersion string) *debug.BuildInfo {
+	bi := vcsBuildInfo(mainVersion)
+	settings := bi.Settings[:0]
+	for _, s := range bi.Settings {
+		if s.Key != "vcs.modified" {
+			settings = append(settings, s)
+		}
+	}
+	bi.Settings = settings
+	return bi
+}
+
 func TestResolveInjectedValuesWin(t *testing.T) {
 	t.Parallel()
 
@@ -103,5 +116,36 @@ func TestReadReturnsVersion(t *testing.T) {
 
 	if info := buildinfo.Read(); info.Version == "" {
 		t.Fatalf("Read().Version is empty")
+	}
+}
+
+func TestInfoIsRelease(t *testing.T) {
+	t.Parallel()
+
+	tests := map[string]struct {
+		injected buildinfo.Injected
+		bi       *debug.BuildInfo
+		want     bool
+	}{
+		"release":               {injected: buildinfo.Injected{Version: "1.2.3"}, bi: cleanBuildInfo("(devel)"), want: true},
+		"release prerelease":    {injected: buildinfo.Injected{Version: "1.3.0-rc.1"}, bi: cleanBuildInfo("(devel)"), want: true},
+		"snapshot marker false": {injected: buildinfo.Injected{Version: "1.2.3", Snapshot: "false"}, bi: cleanBuildInfo("(devel)"), want: true},
+		"snapshot build":        {injected: buildinfo.Injected{Version: "1.2.3-snapshot", Snapshot: "true"}, bi: cleanBuildInfo("(devel)"), want: false},
+		"dirty build":           {injected: buildinfo.Injected{Version: "1.2.3"}, bi: vcsBuildInfo("(devel)"), want: false},
+		"local build":           {bi: cleanBuildInfo("(devel)"), want: false},
+		"no build info":         {want: false},
+		"module version only":   {bi: cleanBuildInfo("v1.2.3"), want: false},
+		"dev injected":          {injected: buildinfo.Injected{Version: "dev"}, bi: cleanBuildInfo("(devel)"), want: false},
+		"build metadata":        {injected: buildinfo.Injected{Version: "1.2.3+meta"}, bi: cleanBuildInfo("(devel)"), want: false},
+		"blank injected":        {injected: buildinfo.Injected{Version: "   "}, bi: cleanBuildInfo("(devel)"), want: false},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			if got := buildinfo.Resolve(tt.injected, tt.bi).IsRelease(); got != tt.want {
+				t.Errorf("IsRelease() = %t, want %t", got, tt.want)
+			}
+		})
 	}
 }
