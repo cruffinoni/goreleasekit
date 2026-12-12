@@ -58,9 +58,14 @@ fmt.Println(buildinfo.Read()) // 1.2.3 (commit 0123456789ab, built 2026-01-02T03
 ```
 
 The template injects the values with
-`-X github.com/cruffinoni/goreleasekit/buildinfo.{version,commit,date}`. Plain
-`go build` and `go install` builds fall back to the module version and VCS
-stamps that the Go toolchain records.
+`-X github.com/cruffinoni/goreleasekit/buildinfo.{version,commit,date,snapshot}`.
+Plain `go build` and `go install` builds fall back to the module version and
+VCS stamps that the Go toolchain records.
+
+`buildinfo.IsRelease()` reports whether the binary is a release build: the
+linker injected a valid version, did not mark the build as a GoReleaser
+snapshot, and the toolchain did not record uncommitted changes. Development,
+local and snapshot builds return false. Gate update notices on it.
 
 ### Update command
 
@@ -84,6 +89,12 @@ res, err := u.Update(ctx, updater.Request{
 - **Explicit version**: installs exactly that version. It may be a prerelease,
   the current version (reinstall) or an older one (downgrade).
 - `Check` reports whether an update is available without downloading anything.
+- **Notices**: only announce updates for release builds. Development builds
+  report `dev` and fail a default `Check` with `ErrInvalidCurrentVersion`;
+  GoReleaser snapshot builds report versions such as `1.2.3-snapshot` that
+  parse as prereleases, so a default `Check` can claim an update is available.
+  Skip the check when `buildinfo.IsRelease()` is false, as the
+  [example](examples/hello/main.go) does for `update -check`.
 
 Every update does the same steps in order:
 

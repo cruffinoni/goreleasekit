@@ -315,7 +315,8 @@ func (u *Updater) Latest(ctx context.Context) (release.Release, error) {
 }
 
 // Check compares current with the latest stable release without downloading
-// anything.
+// anything. Only announce its result for release builds: see
+// buildinfo.IsRelease.
 func (u *Updater) Check(ctx context.Context, current string) (CheckResult, error) {
 	cur, err := semver.Parse(current)
 	if err != nil {

@@ -77,11 +77,20 @@ func (a *app) update(ctx context.Context, args []string) error {
 		return err
 	}
 
+	info := buildinfo.Read()
+	// Development, local and snapshot builds were never published, so no
+	// release can be newer than them. Skip the check without contacting
+	// GitHub instead of announcing a bogus update.
+	if *check && !info.IsRelease() {
+		fmt.Fprintln(a.stdout, "update check skipped: not a release build")
+		return nil
+	}
+
 	u, err := a.newUpdater()
 	if err != nil {
 		return err
 	}
-	current := buildinfo.Read().Version
+	current := info.Version
 	if *check {
 		res, err := u.Check(ctx, current)
 		if err != nil {

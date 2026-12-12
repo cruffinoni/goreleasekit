@@ -67,6 +67,13 @@ Development builds report `dev` and cannot run a default update. Your CLI
 should tell users to pass an explicit version
 (`errors.Is(err, updater.ErrInvalidCurrentVersion)`).
 
+Only show update notices when `buildinfo.IsRelease()` is true. GoReleaser
+snapshot builds report versions such as `1.2.3-snapshot`, which parse as
+prereleases of a published version, so an unchecked `Check` would announce a
+bogus update. The template marks snapshots with
+`-X .../buildinfo.snapshot={{ .IsSnapshot }}`; add that flag to any build
+script that injects the other `buildinfo` values.
+
 ## 5. Replace the install command and scripts
 
 - Replace custom directory logic with `installer.New(binary, ...)` and

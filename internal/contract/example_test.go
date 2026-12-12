@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cruffinoni/goreleasekit/buildinfo"
 	"github.com/cruffinoni/goreleasekit/internal/releasetest"
 	"github.com/cruffinoni/goreleasekit/release"
 	"github.com/cruffinoni/goreleasekit/semver"
@@ -15,27 +16,46 @@ import (
 
 const buildinfoPkg = "github.com/cruffinoni/goreleasekit/buildinfo"
 
+// buildHelloWith compiles the example. When injected carries no version the
+// binary is built without linker flags, like a plain go build.
+func buildHelloWith(t *testing.T, goTool string, injected buildinfo.Injected, outDir string) string {
+	t.Helper()
+
+	out := filepath.Join(outDir, release.CurrentPlatform().Executable("hello"))
+	args := []string{"build", "-buildvcs=false", "-trimpath"}
+	if injected.Version != "" {
+		ldflags := strings.Join([]string{
+			"-X", buildinfoPkg + ".version=" + injected.Version,
+			"-X", buildinfoPkg + ".commit=" + injected.Commit,
+			"-X", buildinfoPkg + ".date=" + injected.Date,
+			"-X", buildinfoPkg + ".snapshot=" + injected.Snapshot,
+		}, " ")
+		args = append(args, "-ldflags", ldflags)
+	}
+	args = append(args, "-o", out, "./examples/hello")
+	// -buildvcs=false keeps the linker-injected commit and date authoritative
+	// even when the work tree has uncommitted changes, which would otherwise
+	// add a "-dirty" marker that the release build never has.
+	cmd := exec.CommandContext(t.Context(), goTool, args...)
+	cmd.Dir = repoRoot(t)
+	cmd.Env = append(os.Environ(), "CGO_ENABLED=0")
+	if b, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("go build hello %s: %v\n%s", injected.Version, err, b)
+	}
+	return out
+}
+
 // buildHello compiles the example with the linker flags of the GoReleaser
 // template and returns the executable path.
 func buildHello(t *testing.T, goTool, version, outDir string) string {
 	t.Helper()
 
-	out := filepath.Join(outDir, release.CurrentPlatform().Executable("hello"))
-	ldflags := strings.Join([]string{
-		"-X", buildinfoPkg + ".version=" + version,
-		"-X", buildinfoPkg + ".commit=0123456789abcdef0123456789abcdef01234567",
-		"-X", buildinfoPkg + ".date=2026-01-02T03:04:05Z",
-	}, " ")
-	// -buildvcs=false keeps the linker-injected commit and date authoritative
-	// even when the work tree has uncommitted changes, which would otherwise
-	// add a "-dirty" marker that the release build never has.
-	cmd := exec.CommandContext(t.Context(), goTool, "build", "-buildvcs=false", "-trimpath", "-ldflags", ldflags, "-o", out, "./examples/hello")
-	cmd.Dir = repoRoot(t)
-	cmd.Env = append(os.Environ(), "CGO_ENABLED=0")
-	if b, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("go build hello %s: %v\n%s", version, err, b)
-	}
-	return out
+	return buildHelloWith(t, goTool, buildinfo.Injected{
+		Version:  version,
+		Commit:   "0123456789abcdef0123456789abcdef01234567",
+		Date:     "2026-01-02T03:04:05Z",
+		Snapshot: "false",
+	}, outDir)
 }
 
 // publishHello publishes a hello build for the host platform as a release.
@@ -138,6 +158,50 @@ func TestExampleSelfUpdate(t *testing.T) {
 	}
 }
 
+// TestExampleSkipsUpdateCheckForLocalBuilds checks that binaries that were
+// never published (go build and GoReleaser snapshot builds) do not announce
+// updates and do not contact the release server.
+func TestExampleSkipsUpdateCheckForLocalBuilds(t *testing.T) {
+	t.Parallel()
+
+	goTool, err := exec.LookPath("go")
+	if err != nil {
+		t.Skipf("go tool not available: %v", err)
+	}
+	if err := release.CurrentPlatform().Validate(); err != nil {
+		t.Skip(err)
+	}
+
+	srv := releasetest.NewServer(t, release.Repository{Owner: "cruffinoni", Name: "hello"})
+	publishHello(t, srv, goTool, "1.1.0")
+	srv.SetLatest("v1.1.0")
+
+	builds := map[string]string{
+		"local build": buildHelloWith(t, goTool, buildinfo.Injected{}, t.TempDir()),
+		"snapshot build": buildHelloWith(t, goTool, buildinfo.Injected{
+			Version:  "1.2.3",
+			Commit:   "0123456789abcdef0123456789abcdef01234567",
+			Date:     "2026-01-02T03:04:05Z",
+			Snapshot: "true",
+		}, t.TempDir()),
+	}
+	for name, exe := range builds {
+		t.Run(name, func(t *testing.T) {
+			before := len(srv.Requests())
+			out := runHello(t, exe, srv.URL, "update", "-check")
+			if !strings.Contains(out, "update check skipped: not a release build") {
+				t.Fatalf("update -check = %q, want a skip notice", out)
+			}
+			if strings.Contains(out, "update available") || strings.Contains(out, "up to date") {
+				t.Fatalf("update -check = %q, want neither an update nor an up-to-date notice", out)
+			}
+			if reqs := srv.Requests(); len(reqs) != before {
+				t.Fatalf("update -check contacted the release server: %v", reqs[before:])
+			}
+		})
+	}
+}
+
 // TestGoReleaserConfigs validates the template and the example configuration
 // with GoReleaser when it is installed.
 func TestGoReleaserConfigs(t *testing.T) {
@@ -199,6 +263,7 @@ func TestTemplateMatchesContract(t *testing.T) {
 			buildinfoPkg + ".version={{ .Version }}",
 			buildinfoPkg + ".commit={{ .FullCommit }}",
 			buildinfoPkg + ".date={{ .Date }}",
+			buildinfoPkg + ".snapshot={{ .IsSnapshot }}",
 		} {
 			if !strings.Contains(cfg, want) {
 				t.Errorf("%s is missing %q", rel, want)
