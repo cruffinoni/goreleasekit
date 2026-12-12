@@ -21,6 +21,15 @@ Files to copy into a consumer repository:
 | [`workflows/release.yml`](workflows/release.yml) | `.github/workflows/release.yml` |
 
 `HELLO_RELEASES_BASE_URL` replaces `https://github.com`.
-`internal/contract/example_test.go` uses it to build this program, publish
-releases on a fake GitHub, and check that the running binary updates itself:
-stable update, no-op, explicit prerelease, explicit downgrade, then install.
+
+`update -check` reports `update check skipped: not a release build` when
+`buildinfo.IsRelease()` is false: builds made with `go build` or `go run` and
+GoReleaser snapshot builds were never published, so announcing a newer release
+for them would be wrong. The same guard belongs in any CLI that prints update
+notices.
+
+`internal/contract/example_test.go` builds this program, publishes releases on
+a fake GitHub, and checks that the running binary updates itself: stable
+update, no-op, explicit prerelease, explicit downgrade, then install. It also
+checks that local and snapshot builds skip the check without contacting the
+server.
