@@ -46,7 +46,7 @@ or later is required.
 ## Quick start
 
 1. Copy [`templates/goreleaser.yaml`](templates/goreleaser.yaml) to `.goreleaser.yaml`. Edit the values marked EDIT: `project_name` (your binary name), `builds[0].main` (your main package) and `builds[0].goos` (only when you do not ship linux, darwin and windows).
-2. Add the two caller workflows from [`examples/hello/workflows`](examples/hello/workflows) to `.github/workflows/`. They call goreleasekit at `@v0.0.1`; pin a commit SHA instead if you need an unreleased change.
+2. Add the two caller workflows from [`examples/hello/workflows`](examples/hello/workflows) to `.github/workflows/`. They call goreleasekit at `@v0.1.0`; pin a commit SHA instead if you need an unreleased change.
 3. Wire the packages into your CLI (see below, or the full [example](examples/hello/main.go)).
 4. Copy [`scripts/install.sh`](scripts/install.sh) and [`scripts/install.ps1`](scripts/install.ps1). Set `DEFAULT_REPO` / `DEFAULT_BINARY` (`$DefaultRepo` / `$DefaultBinary`).
 5. Release: `git tag v1.0.0 && git push origin v1.0.0`.
@@ -172,7 +172,7 @@ The caller workflow, triggered by `push: tags: ["v*"]`:
 ```yaml
 jobs:
   release:
-    uses: cruffinoni/goreleasekit/.github/workflows/release.yml@v0.0.1
+    uses: cruffinoni/goreleasekit/.github/workflows/release.yml@v0.1.0
     permissions:
       contents: write
       actions: read
