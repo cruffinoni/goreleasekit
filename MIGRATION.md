@@ -97,6 +97,20 @@ script that injects the other `buildinfo` values.
 2. Replace the release workflow with `examples/hello/workflows/release.yml` and set `binary`, `release-branch`, `smoke-args` and, when needed, `platforms`. The smoke command must exit 0 without network access or configuration. `--version` or `version` is typical.
 3. Remove any token or permission the old workflow needed beyond `contents: write` and `actions: read`.
 
+### Keep CI running on the release branch
+
+The release gate checks CI on the tagged commit, not the latest commit on the branch. If a push cancels the tagged commit's in-progress CI run, the gate treats the `cancelled` result as a failure, even if CI passes on the newer commit.
+
+If your CI workflow cancels older runs in the same concurrency group, keep that behavior off on the release branch. For example:
+
+```yaml
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
+```
+
+Replace `master` with the branch configured as `release-branch` if it differs. This protects a running release-branch CI run; with GitHub's default queue, a newer run in the same group can still replace a pending one.
+
 ## 7. Test the migration
 
 1. Run your tests, plus a local `goreleaser release --snapshot --clean`.
