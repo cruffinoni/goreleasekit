@@ -188,7 +188,7 @@ The workflow publishes only after every gate passes:
 3. The tagged commit is on `release-branch` (default `master`).
 4. The `ci-workflow` (default `ci.yml`) succeeded for that exact commit. The wait is bounded by `ci-timeout-minutes` (default 30) and a failed run stops the release. See [release-branch CI concurrency](MIGRATION.md#keep-ci-running-on-the-release-branch) to keep a later push from cancelling the run.
 5. `goreleaser check` passes and a snapshot build produces both architectures for every selected platform, listed in `checksums.txt`.
-6. On each `smoke-runners` entry, the snapshot archive is verified, extracted and run with `smoke-args` (default `--version`).
+6. On each `smoke-runners` entry, the snapshot archive is verified, extracted and run with `smoke-args` (default `--version`). Skipped when `smoke` is `false`.
 7. GoReleaser publishes. `GORELEASEKIT_MAKE_LATEST` is set to `true` only for a stable version newer than the current latest.
 
 Inputs:
@@ -205,6 +205,7 @@ Inputs:
 | `smoke-args` | `--version` |
 | `platforms` | `["linux", "darwin", "windows"]` |
 | `smoke-runners` | one hosted runner per selected platform |
+| `smoke` | `true` |
 
 `platforms` accepts a non-empty subset of `linux`, `darwin` and `windows`. The
 GoReleaser configuration must build the same `goos` values; the snapshot gate
@@ -221,6 +222,14 @@ When `smoke-runners` is empty, the workflow derives one runner per selected
 platform (linux/amd64, darwin/arm64, windows/amd64). Pass an explicit JSON list
 of `{runner, os, arch}` objects to change the runners or architectures; every
 selected platform must be covered, and no entry may use an unselected platform.
+
+Set `smoke: false` to skip the smoke job, for example when your CI already
+runs the binary on the tagged commit and you do not want the release to wait
+for a second scarce runner. The snapshot job still checks archive names and
+checksums and `publish` runs once the gates and snapshot pass, but the
+extracted archives are never executed, so a packaging problem that CI's own
+build would not reveal goes unnoticed. `smoke: false` cannot be combined with a
+non-empty `smoke-runners`.
 
 Permissions are least-privilege. Each job asks only for what it needs:
 `contents: read` and `actions: read` for the gates, `contents: write` only for
