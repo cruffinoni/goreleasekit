@@ -183,14 +183,16 @@ jobs:
 
 The workflow publishes only after every gate passes:
 
-1. The event is a push that **created** a tag. Moved or force-updated tags are rejected; see [Release tags](#release-tags).
+1. The event is a push that **created** a tag. Moved or force-updated tags are rejected, and a re-run cannot fix that: it replays the original push. See [Release tags](#release-tags).
 2. The tag is valid and has no release yet.
-3. The tagged commit is on `release-branch` (default `master`).
-4. The `ci-workflow` (default `ci.yml`) succeeded for that exact commit. The wait is bounded by `ci-timeout-minutes` (default 30) and a failed run stops the release. See [release-branch CI concurrency](MIGRATION.md#keep-ci-running-on-the-release-branch) to keep a later push from cancelling the run.
+3. The tagged commit is on `release-branch` (default `master`). A re-run helps only once that exact commit is reachable from the branch again (a merge or fast-forward; squash and rebase do not count).
+4. The `ci-workflow` (default `ci.yml`) succeeded for that exact commit. The wait is bounded by `ci-timeout-minutes` (default 30) and a failed run stops the release. A re-run helps after a transient failure, a cancelled run or a timeout once CI has succeeded for the commit; re-run CI first. See [release-branch CI concurrency](MIGRATION.md#keep-ci-running-on-the-release-branch) to keep a later push from cancelling the run.
 5. `goreleaser check` passes and a snapshot build produces both architectures for every selected platform, listed in `checksums.txt`.
 6. On each `smoke-runners` entry, the snapshot archive is verified, extracted and run with `smoke-args` (default `--version`). Skipped when `smoke` is `false`.
-7. Right before GoReleaser, the publish job checks again that the tag still points to the pushed commit and that the commit is still on `release-branch`, so a force-push or tag change during the CI wait stops the release.
+7. Right before GoReleaser, the publish job checks again that the tag still points to the pushed commit and that the commit is still on `release-branch`, so a force-push or tag change during the CI wait stops the release. A moved or deleted tag cannot be fixed by a re-run: push a new version tag, or re-push it at the same commit under the conditions in [Recovering a failed release](#recovering-a-failed-release).
 8. GoReleaser publishes. `GORELEASEKIT_MAKE_LATEST` is set to `true` only for a stable version newer than the current latest.
+
+Every gate failure message says whether a re-run can help. An invalid tag or input cannot be fixed by a re-run, since it replays the original commit: fix the input and push a new tag. An existing release blocks a re-run until it is deleted, which is safe only for a leftover of a failed run (see [Recovering a failed release](#recovering-a-failed-release)).
 
 Inputs:
 
