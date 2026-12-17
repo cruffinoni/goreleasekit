@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -104,6 +105,7 @@ func TestReleasePlatformValidation(t *testing.T) {
 	tests := map[string]struct {
 		platforms   string
 		smoke       string
+		smokeFlag   string
 		wantErr     string
 		wantOS      []string
 		wantRunners []smokeRunner
@@ -131,6 +133,26 @@ func TestReleasePlatformValidation(t *testing.T) {
 				{Runner: "ubuntu-24.04", OS: "linux", Arch: "arm64"},
 				{Runner: "macos-15", OS: "darwin", Arch: "amd64"},
 			},
+		},
+		"smoke disabled": {
+			platforms: `["linux", "darwin"]`,
+			smokeFlag: "false",
+			wantOS:    []string{"linux", "darwin"},
+		},
+		"smoke explicitly enabled": {
+			platforms:   `["linux"]`,
+			smokeFlag:   "true",
+			wantOS:      []string{"linux"},
+			wantRunners: defaultSmoke("linux"),
+		},
+		"smoke disabled with runners": {
+			platforms: `["linux"]`, smokeFlag: "false",
+			smoke:   `[{"runner":"ubuntu-latest","os":"linux","arch":"amd64"}]`,
+			wantErr: "smoke-runners must be empty when smoke is false",
+		},
+		"smoke disabled with empty list": {
+			platforms: `["linux"]`, smokeFlag: "false", smoke: `[]`,
+			wantErr: "smoke-runners must be empty when smoke is false",
 		},
 		"malformed json":      {platforms: `not-json`, smoke: ``, wantErr: "must be a JSON array"},
 		"not an array":        {platforms: `"linux"`, wantErr: "must be a JSON array"},
@@ -174,6 +196,7 @@ func TestReleasePlatformValidation(t *testing.T) {
 				"GITHUB_OUTPUT": output,
 				"PLATFORMS":     tt.platforms,
 				"SMOKE_RUNNERS": tt.smoke,
+				"SMOKE":         tt.smokeFlag,
 			})
 			if tt.wantErr != "" {
 				if err == nil {
@@ -200,7 +223,7 @@ func TestReleasePlatformValidation(t *testing.T) {
 			if err := json.Unmarshal([]byte(outputs["smoke-runners"]), &runners); err != nil {
 				t.Fatalf("smoke-runners output %q: %v", outputs["smoke-runners"], err)
 			}
-			if !reflect.DeepEqual(runners, tt.wantRunners) {
+			if !slices.Equal(runners, tt.wantRunners) {
 				t.Errorf("smoke-runners = %v, want %v", runners, tt.wantRunners)
 			}
 		})
@@ -347,6 +370,12 @@ func TestReleaseWorkflowWiring(t *testing.T) {
 		"platforms: ${{ steps.platforms.outputs.platforms }}",
 		"include: ${{ fromJSON(needs.gate.outputs.smoke-runners) }}",
 		"PLATFORMS: ${{ needs.gate.outputs.platforms }}",
+		"SMOKE: ${{ inputs.smoke }}",
+		"if: ${{ inputs.smoke }}",
+		"needs: [gate, snapshot, smoke]",
+		"&& needs.gate.result == 'success'",
+		"&& needs.snapshot.result == 'success'",
+		"|| !inputs.smoke && needs.smoke.result == 'skipped'",
 	} {
 		if !strings.Contains(workflow, want) {
 			t.Errorf("release workflow does not contain %q", want)
