@@ -2,6 +2,11 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.1.1] - 2026-12-17
+
+### Added
+- Version bump to 0.1.1
+
 ## [0.1.0] - 2026-12-12
 
 ### Added
