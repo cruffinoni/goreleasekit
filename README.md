@@ -266,7 +266,11 @@ git tag -f vX.Y.Z <commit>
 git push origin vX.Y.Z
 ```
 
-Otherwise release a new patch version whose `go.mod` retracts the bad one
+When `<commit>` is the tip of `release-branch`, check it out, delete the local
+tag too (`git tag -d vX.Y.Z`) and run `scripts/release.sh vX.Y.Z` instead of the
+last two commands, so CI is checked before the tag is pushed.
+
+If those conditions do not hold, release a new patch version whose `go.mod` retracts the bad one
 (`retract vX.Y.Z`). Retracted versions stay available, but `go get` and
 `go list -m -u` warn about them.
 
