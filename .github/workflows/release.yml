@@ -247,8 +247,10 @@ jobs:
           deadline=$(( $(date +%s) + TIMEOUT_MINUTES * 60 ))
           while :; do
             # The most recent run for this exact commit decides.
+            # goreleasekit:begin-ci-query
             run="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/${WORKFLOW}/runs?head_sha=${SHA}&per_page=100" \
               --jq '[.workflow_runs[] | select(.event != "pull_request")] | sort_by(.created_at) | last | if . == null then "" else "\(.status)|\(.conclusion // "")|\(.html_url)" end')"
+            # goreleasekit:end-ci-query
             IFS='|' read -r status conclusion url <<< "$run" || true
             if [[ "${status:-}" == completed ]]; then
               if [[ "$conclusion" == success ]]; then

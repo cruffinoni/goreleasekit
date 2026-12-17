@@ -255,7 +255,7 @@ func testShellInstaller(t *testing.T, shell string) {
 func TestVersionPatternIsShared(t *testing.T) {
 	t.Parallel()
 
-	for _, rel := range []string{"scripts/install.sh", "scripts/install.ps1", ".github/workflows/release.yml"} {
+	for _, rel := range []string{"scripts/install.sh", "scripts/install.ps1", "scripts/release.sh", ".github/workflows/release.yml"} {
 		if !strings.Contains(readRepoFile(t, rel), semver.Pattern) {
 			t.Errorf("%s does not embed semver.Pattern verbatim", rel)
 		}
