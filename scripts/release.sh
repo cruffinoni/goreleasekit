@@ -15,7 +15,7 @@
 #   --branch NAME       release branch         (GORELEASEKIT_BRANCH, master)
 #   --remote NAME       git remote             (GORELEASEKIT_REMOTE, origin)
 #   --ci-workflow FILE  CI workflow file name  (GORELEASEKIT_CI_WORKFLOW, ci.yml)
-#   GITHUB_REPOSITORY   OWNER/NAME; default: the repository gh resolves.
+#   GITHUB_REPOSITORY   OWNER/NAME; default: derived from the remote URL.
 #
 # Keep the options in line with the release-branch and ci-workflow inputs of
 # the release workflow, which enforces the same checks again on the tag push.
@@ -34,17 +34,43 @@ die() {
   exit 1
 }
 
+USAGE="usage: ${0##*/} [--branch NAME] [--remote NAME] [--ci-workflow FILE] VERSION"
+
 usage() {
-  echo "usage: ${0##*/} [--branch NAME] [--remote NAME] [--ci-workflow FILE] VERSION" >&2
+  echo "$USAGE" >&2
   exit 2
 }
+
+# repo_from_url prints OWNER/NAME for the https, ssh://, git:// and scp-like
+# ("git@host:OWNER/NAME") forms of a GitHub remote URL, with or without .git.
+repo_from_url() {
+  local url="${1%/}" path
+  url="${url%.git}"
+  if [[ "$url" =~ ^[A-Za-z][A-Za-z0-9+.-]*://[^/]+/(.+)$ ]]; then
+    path="${BASH_REMATCH[1]}"
+  elif [[ "$url" =~ ^[^/]+:(.+)$ ]]; then
+    path="${BASH_REMATCH[1]}"
+  else
+    return 1
+  fi
+  [[ "$path" =~ ^[^/]+/[^/]+$ ]] || return 1
+  echo "$path"
+}
+
+# Allow tests to source the functions above.
+if [[ "${BASH_SOURCE[0]}" != "$0" ]]; then
+  return 0
+fi
 
 while (($#)); do
   case "$1" in
     --branch) (($# >= 2)) || usage; BRANCH="$2"; shift 2 ;;
     --remote) (($# >= 2)) || usage; REMOTE="$2"; shift 2 ;;
     --ci-workflow) (($# >= 2)) || usage; WORKFLOW="$2"; shift 2 ;;
-    -h | --help) usage ;;
+    -h | --help)
+      echo "$USAGE"
+      exit 0
+      ;;
     -*) usage ;;
     *)
       [[ -z "$VERSION" ]] || usage
@@ -84,13 +110,27 @@ fi
 if git rev-parse --quiet --verify "refs/tags/${VERSION}" > /dev/null; then
   die "tag $VERSION already exists locally"
 fi
-if [[ -n "$(git ls-remote --tags "$REMOTE" "refs/tags/${VERSION}")" ]]; then
-  die "tag $VERSION already exists on $REMOTE"
+remote_tags="$(git ls-remote --tags "$REMOTE" "refs/tags/${VERSION}")" ||
+  die "cannot list tags on $REMOTE"
+# ls-remote patterns match suffixes, so compare the ref names exactly.
+while IFS=$'\t' read -r _ ref; do
+  if [[ "$ref" == "refs/tags/${VERSION}" || "$ref" == "refs/tags/${VERSION}^{}" ]]; then
+    die "tag $VERSION already exists on $REMOTE"
+  fi
+done <<< "$remote_tags"
+
+if [[ -z "${GITHUB_REPOSITORY:-}" ]]; then
+  remote_url="$(git remote get-url "$REMOTE")" || die "unknown remote $REMOTE"
+  GITHUB_REPOSITORY="$(repo_from_url "$remote_url")" ||
+    die "cannot derive OWNER/NAME from the URL of $REMOTE ($remote_url); set GITHUB_REPOSITORY"
 fi
 
-GITHUB_REPOSITORY="${GITHUB_REPOSITORY:-$(gh repo view --json nameWithOwner --jq .nameWithOwner)}"
-if gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+# Only "release not found" means there is no release; any other failure
+# (network, authentication) must not let the tag through.
+if out="$(gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" 2>&1)"; then
   die "a release for $VERSION already exists"
+elif [[ "$out" != *"release not found"* ]]; then
+  die "cannot check releases of $GITHUB_REPOSITORY: $out"
 fi
 
 # The most recent run for this exact commit decides.
@@ -108,5 +148,5 @@ fi
 echo "CI succeeded: $url"
 
 git tag -a "$VERSION" -m "$VERSION" "$SHA"
-git push "$REMOTE" "refs/tags/${VERSION}"
+git push --no-follow-tags "$REMOTE" "refs/tags/${VERSION}:refs/tags/${VERSION}"
 echo "Pushed $VERSION; the release workflow takes over from here."

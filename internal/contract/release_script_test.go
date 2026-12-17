@@ -14,8 +14,13 @@ import (
 // to the JSON in $STUB_RUNS, so the script's real CI query is exercised.
 const stubGH = `#!/bin/sh
 case "$1 $2" in
-"repo view") echo acme/tool ;;
-"release view") [ -n "$STUB_RELEASE" ] ;;
+"release view")
+	case "$STUB_RELEASE" in
+	exists) echo "v1.0.0" ;;
+	error) echo "HTTP 502: bad gateway" >&2; exit 1 ;;
+	*) echo "release not found" >&2; exit 1 ;;
+	esac
+	;;
 "api repos/acme/tool/actions/workflows/"*)
 	query=""
 	while [ $# -gt 0 ]; do
@@ -80,6 +85,15 @@ func newReleaseEnv(t *testing.T, runs string) releaseEnv {
 	if err := os.WriteFile(filepath.Join(bin, "gh"), []byte(stubGH), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Skipf("git not available: %v", err)
+	}
+	// A git wrapper that can make ls-remote fail, to check the script fails closed.
+	wrapper := "#!/bin/sh\nif [ \"$1\" = ls-remote ] && [ -n \"$STUB_LSREMOTE_FAIL\" ]; then exit 128; fi\nexec " + realGit + " \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(wrapper), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	runsFile := filepath.Join(root, "runs.json")
 	if err := os.WriteFile(runsFile, []byte(runs), 0o644); err != nil {
 		t.Fatal(err)
@@ -96,7 +110,7 @@ func newReleaseEnv(t *testing.T, runs string) releaseEnv {
 			"GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.com",
 			"STUB_RUNS="+runsFile,
 			"STUB_RELEASE=",
-			"GITHUB_REPOSITORY=",
+			"GITHUB_REPOSITORY=acme/tool",
 		),
 	}
 	e.git(t, root, "init", "--quiet", "--bare", "--initial-branch=master", e.remote)
@@ -194,8 +208,20 @@ func TestReleaseScriptRefuses(t *testing.T) {
 			},
 			want: "already exists on origin",
 		},
+		"release check fails": {
+			setup: func(t *testing.T, e *releaseEnv) { e.env = append(e.env, "STUB_RELEASE=error") },
+			want:  "cannot check releases of acme/tool: HTTP 502",
+		},
+		"remote tag listing fails": {
+			setup: func(t *testing.T, e *releaseEnv) { e.env = append(e.env, "STUB_LSREMOTE_FAIL=1") },
+			want:  "cannot list tags on origin",
+		},
+		"no repository for the remote": {
+			setup: func(t *testing.T, e *releaseEnv) { e.env = append(e.env, "GITHUB_REPOSITORY=") },
+			want:  "cannot derive OWNER/NAME",
+		},
 		"release exists": {
-			setup: func(t *testing.T, e *releaseEnv) { e.env = append(e.env, "STUB_RELEASE=1") },
+			setup: func(t *testing.T, e *releaseEnv) { e.env = append(e.env, "STUB_RELEASE=exists") },
 			want:  "release for v1.0.0 already exists",
 		},
 	}
@@ -244,6 +270,8 @@ func TestReleaseScriptTags(t *testing.T) {
 	e := newReleaseEnv(t, runSuccess)
 	// Other local refs must not be pushed.
 	e.git(t, e.work, "tag", "v0.0.1-local")
+	e.git(t, e.work, "tag", "-a", "-m", "other", "v0.0.2-annotated")
+	e.git(t, e.work, "config", "push.followTags", "true")
 	e.git(t, e.work, "branch", "topic")
 
 	out, err := e.release(t, "v1.2.3-rc.1")
@@ -303,5 +331,68 @@ func TestReleaseScriptSharesCIQuery(t *testing.T) {
 	script := normalize(workflowScript(t, "scripts/release.sh", begin, end))
 	if workflow != script {
 		t.Errorf("CI query differs.\nrelease.yml:\n%s\nrelease.sh:\n%s", workflow, script)
+	}
+}
+
+func TestReleaseScriptRepoFromURL(t *testing.T) {
+	t.Parallel()
+
+	if runtime.GOOS == "windows" {
+		t.Skip("release.sh is tested on Linux and macOS")
+	}
+	requireTools(t, "bash")
+
+	tests := map[string]struct {
+		url, want string
+	}{
+		"https":                 {"https://github.com/acme/tool", "acme/tool"},
+		"https .git":            {"https://github.com/acme/tool.git", "acme/tool"},
+		"https trailing slash":  {"https://github.com/acme/tool/", "acme/tool"},
+		"https with credential": {"https://user:token@github.com/acme/tool.git", "acme/tool"},
+		"scp-like":              {"git@github.com:acme/tool.git", "acme/tool"},
+		"scp-like no .git":      {"git@github.com:acme/tool", "acme/tool"},
+		"ssh://":                {"ssh://git@github.com/acme/tool.git", "acme/tool"},
+		"ssh:// with port":      {"ssh://git@github.com:22/acme/tool", "acme/tool"},
+		"git://":                {"git://github.com/acme/tool.git", "acme/tool"},
+		"dotted name":           {"https://github.com/acme/tool.js.git", "acme/tool.js"},
+		"local path":            {"/srv/git/remote.git", ""},
+		"too deep":              {"https://example.com/a/b/c", ""},
+		"no repository":         {"https://github.com/acme", ""},
+	}
+	script := filepath.Join(repoRoot(t), "scripts", "release.sh")
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			cmd := exec.CommandContext(t.Context(), "bash", "-c", `source "$1"; repo_from_url "$2"`, "bash", script, tt.url)
+			out, err := cmd.Output()
+			if tt.want == "" {
+				if err == nil {
+					t.Fatalf("repo_from_url(%q) = %q, want failure", tt.url, out)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("repo_from_url(%q): %v", tt.url, err)
+			}
+			if got := strings.TrimSpace(string(out)); got != tt.want {
+				t.Errorf("repo_from_url(%q) = %q, want %q", tt.url, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestReleaseScriptHelp(t *testing.T) {
+	t.Parallel()
+
+	if runtime.GOOS == "windows" {
+		t.Skip("release.sh is tested on Linux and macOS")
+	}
+	requireTools(t, "bash")
+
+	script := filepath.Join(repoRoot(t), "scripts", "release.sh")
+	out, err := exec.CommandContext(t.Context(), "bash", script, "--help").Output()
+	if err != nil || !strings.Contains(string(out), "usage:") {
+		t.Errorf("--help = %q, %v; want usage on stdout and exit 0", out, err)
 	}
 }
