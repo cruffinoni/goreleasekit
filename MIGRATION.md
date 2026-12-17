@@ -99,17 +99,7 @@ script that injects the other `buildinfo` values.
 
 ### Keep CI running on the release branch
 
-The release gate checks CI on the tagged commit, not the latest commit on the branch. If a push cancels the tagged commit's in-progress CI run, the gate treats the `cancelled` result as a failure, even if CI passes on the newer commit.
-
-If your CI workflow cancels older runs in the same concurrency group, keep that behavior off on the release branch. For example:
-
-```yaml
-concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref == 'refs/heads/master' && github.sha || github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
-```
-
-Replace `master` in both places with your `release-branch` input if it differs. GitHub keeps at most one pending run per concurrency group and cancels it when a newer run arrives, even when `cancel-in-progress` is false, so the example gives each release-branch commit its own group. Release-branch CI runs can then overlap.
+The release fails if the CI run on the tagged commit is cancelled, so don't let a later push cancel runs on the release branch. Copy the `concurrency:` block from [`examples/hello/workflows/ci.yml`](examples/hello/workflows/ci.yml), replacing `refs/heads/master` if your `release-branch` differs. The rest of your CI workflow can stay as it is.
 
 ## 7. Test the migration
 
