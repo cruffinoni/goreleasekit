@@ -78,7 +78,9 @@ jobs:
         with:
           persist-credentials: false
       - name: ShellCheck
-        run: shellcheck --shell=sh scripts/install.sh
+        run: |
+          shellcheck --shell=sh scripts/install.sh
+          shellcheck --shell=bash scripts/release.sh
       - name: PSScriptAnalyzer
         shell: pwsh
         run: |
