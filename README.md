@@ -189,7 +189,8 @@ The workflow publishes only after every gate passes:
 4. The `ci-workflow` (default `ci.yml`) succeeded for that exact commit. The wait is bounded by `ci-timeout-minutes` (default 30) and a failed run stops the release. See [release-branch CI concurrency](MIGRATION.md#keep-ci-running-on-the-release-branch) to keep a later push from cancelling the run.
 5. `goreleaser check` passes and a snapshot build produces both architectures for every selected platform, listed in `checksums.txt`.
 6. On each `smoke-runners` entry, the snapshot archive is verified, extracted and run with `smoke-args` (default `--version`). Skipped when `smoke` is `false`.
-7. GoReleaser publishes. `GORELEASEKIT_MAKE_LATEST` is set to `true` only for a stable version newer than the current latest.
+7. Right before GoReleaser, the publish job checks again that the tag still points to the pushed commit and that the commit is still on `release-branch`, so a force-push or tag change during the CI wait stops the release.
+8. GoReleaser publishes. `GORELEASEKIT_MAKE_LATEST` is set to `true` only for a stable version newer than the current latest.
 
 Inputs:
 
