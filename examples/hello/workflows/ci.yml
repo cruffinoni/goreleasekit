@@ -9,6 +9,16 @@ on:
 
 permissions: {}
 
+# The release fails if CI on the tagged commit is cancelled, so master runs must
+# never cancel each other: each master commit gets its own group. A shared group
+# would still cancel a queued run when a newer push arrives, even with
+# cancel-in-progress false. Other refs share a group and cancel superseded runs.
+# If your release branch is not master, replace refs/heads/master here (twice)
+# and master in on.push.branches.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref == 'refs/heads/master' && github.sha || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
+
 jobs:
   go:
     uses: cruffinoni/goreleasekit/.github/workflows/go-ci.yml@v0.1.0
