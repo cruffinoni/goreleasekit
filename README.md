@@ -245,8 +245,10 @@ second publication is the "no release yet" check (gate 2).
 A re-run replays the original push, so it cannot fix a moved tag. After a
 failed release:
 
-- If the tagged commit left `release-branch`, a re-run passes only once the
-  commit is merged back. Otherwise tag a commit that is on the branch.
+- If the tagged commit left `release-branch`, a re-run passes only once that
+  exact commit is reachable from the branch (a regular merge or fast-forward;
+  squash and rebase merges create new commits and do not count). Otherwise tag
+  a commit on the branch with a new version.
 - To reuse the same tag, delete and re-push it. This is safe only when all of
   these hold:
   - no GitHub release exists for the tag (`gh release view vX.Y.Z` fails). If a
@@ -255,7 +257,7 @@ failed release:
     assets;
   - nobody fetched the version through the Go proxy (`go install`, `go get`,
     `go list -m` or a pkg.go.dev visit). Do not probe the proxy to check: the
-    request itself caches the version. If you can't rule out a fetch, the
+    request may itself cache the version. If you can't rule out a fetch, the
     re-pushed tag must point at a commit with an identical tree.
 
 ```sh
