@@ -391,3 +391,162 @@ func TestReleaseWorkflowWiring(t *testing.T) {
 		}
 	}
 }
+
+// gitRun runs git in dir and fails the test on error.
+func gitRun(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+
+	cmd := exec.CommandContext(t.Context(), "git", args...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(),
+		"GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_SYSTEM="+os.DevNull,
+		"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.com",
+		"GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.com",
+	)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// TestReleaseRefCheckIdentical asserts the gate and the publish job run the
+// same check.
+func TestReleaseRefCheckIdentical(t *testing.T) {
+	t.Parallel()
+
+	const rel = ".github/workflows/release.yml"
+	const begin, end = "goreleasekit:begin-release-ref-check", "goreleasekit:end-release-ref-check"
+	text := readRepoFile(t, rel)
+	if got := strings.Count(text, begin); got != 2 {
+		t.Fatalf("%s has %d ref checks, want 2 (gate and publish)", rel, got)
+	}
+	lines := strings.Split(text, "\n")
+	var blocks []string
+	var cur []string
+	in := false
+	for _, line := range lines {
+		switch {
+		case strings.Contains(line, begin):
+			in, cur = true, nil
+		case strings.Contains(line, end):
+			in = false
+			blocks = append(blocks, strings.Join(cur, "\n"))
+		case in:
+			cur = append(cur, line)
+		}
+	}
+	if len(blocks) != 2 || blocks[0] != blocks[1] {
+		t.Fatalf("the gate and publish ref checks differ:\n%s\n---\n%s", blocks[0], blocks[len(blocks)-1])
+	}
+}
+
+// TestReleaseRefCheck runs the tag and branch check of the release workflow
+// against a local origin whose tag or branch is changed after the clone.
+func TestReleaseRefCheck(t *testing.T) {
+	t.Parallel()
+
+	requireTools(t, "bash", "git")
+	script := workflowScript(t, ".github/workflows/release.yml",
+		"goreleasekit:begin-release-ref-check", "goreleasekit:end-release-ref-check")
+
+	const tag, branch = "v1.2.3", "main"
+	tests := map[string]struct {
+		annotated bool
+		// mutate changes origin after the runner cloned it.
+		mutate  func(t *testing.T, origin string)
+		wantErr string
+	}{
+		"lightweight tag on branch": {},
+		"annotated tag on branch":   {annotated: true},
+		"branch advanced": {
+			mutate: func(t *testing.T, origin string) {
+				t.Helper()
+				gitRun(t, origin, "commit", "--allow-empty", "-m", "next")
+			},
+		},
+		"tag moved": {
+			mutate: func(t *testing.T, origin string) {
+				t.Helper()
+				gitRun(t, origin, "commit", "--allow-empty", "-m", "next")
+				gitRun(t, origin, "tag", "-f", tag)
+			},
+			wantErr: "the tag now points to",
+		},
+		"annotated tag moved": {
+			annotated: true,
+			mutate: func(t *testing.T, origin string) {
+				t.Helper()
+				gitRun(t, origin, "commit", "--allow-empty", "-m", "next")
+				gitRun(t, origin, "tag", "-f", "-a", "-m", "again", tag)
+			},
+			wantErr: "the tag now points to",
+		},
+		"tag deleted": {
+			mutate: func(t *testing.T, origin string) {
+				t.Helper()
+				gitRun(t, origin, "tag", "-d", tag)
+			},
+			wantErr: "the tag no longer exists on origin",
+		},
+		"branch force-pushed": {
+			mutate: func(t *testing.T, origin string) {
+				t.Helper()
+				gitRun(t, origin, "reset", "--hard", "HEAD~1")
+				gitRun(t, origin, "commit", "--allow-empty", "-m", "rewritten")
+			},
+			wantErr: "the commit is no longer on the branch",
+		},
+		"branch deleted": {
+			mutate: func(t *testing.T, origin string) {
+				t.Helper()
+				gitRun(t, origin, "checkout", "--detach")
+				gitRun(t, origin, "branch", "-D", branch)
+			},
+			wantErr: "cannot fetch the branch from origin",
+		},
+	}
+
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			root := t.TempDir()
+			origin := filepath.Join(root, "origin")
+			gitRun(t, root, "init", "-q", "-b", branch, origin)
+			gitRun(t, origin, "commit", "--allow-empty", "-m", "base")
+			gitRun(t, origin, "commit", "--allow-empty", "-m", "release")
+			sha := gitRun(t, origin, "rev-parse", "HEAD")
+			if tt.annotated {
+				gitRun(t, origin, "tag", "-a", "-m", "release", tag)
+			} else {
+				gitRun(t, origin, "tag", tag)
+			}
+			clone := filepath.Join(root, "clone")
+			gitRun(t, root, "clone", "-q", origin, clone)
+			// Stand-in for a stale tag left by the runner checkout.
+			gitRun(t, clone, "fetch", "-q", "--tags", "origin")
+			if tt.mutate != nil {
+				tt.mutate(t, origin)
+			}
+
+			out, err := runBashScript(t, clone, script, map[string]string{
+				"BRANCH": branch, "SHA": sha, "TAG": tag,
+			})
+			if tt.wantErr == "" {
+				if err != nil {
+					t.Fatalf("check failed: %v\n%s", err, out)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatalf("check succeeded, want error containing %q\n%s", tt.wantErr, out)
+			}
+			for _, want := range []string{tt.wantErr, tag, sha, branch} {
+				if !strings.Contains(out, want) {
+					t.Errorf("output missing %q:\n%s", want, out)
+				}
+			}
+		})
+	}
+}

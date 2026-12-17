@@ -19,7 +19,9 @@
 # valid version tag; the tagged commit belongs to the release branch; the CI
 # workflow succeeded for that exact commit; the GoReleaser configuration is
 # valid; and snapshot binaries extracted from the archives run on every smoke
-# test runner (unless `smoke` is false). Stable releases become "latest" only
+# test runner (unless `smoke` is false). Right before GoReleaser runs, the
+# publish job checks again that the tag still points to the commit and that the
+# commit is still on the release branch. Stable releases become "latest" only
 # when they are newer than the current latest release; prereleases never do.
 #
 # `platforms` narrows the published operating systems to a non-empty subset of
@@ -228,17 +230,38 @@ jobs:
           SHA: ${{ github.sha }}
           TAG: ${{ steps.tag.outputs.tag }}
         run: |
+          # goreleasekit:begin-release-ref-check
           set -euo pipefail
-          git fetch --no-tags origin "+refs/heads/${BRANCH}:refs/remotes/origin/${BRANCH}"
-          tagged="$(git rev-parse "refs/tags/${TAG}^{commit}")"
+          # Every failure of this check goes through reject, the one place
+          # that words the error.
+          reject() {
+            echo "::error::refusing to release tag $TAG (commit $SHA, branch $BRANCH): $1"
+            exit 1
+          }
+          # Ask the remote: the local tag may predate a move or a deletion.
+          # An annotated tag also lists the commit it peels to as TAG^{}.
+          direct="" peeled=""
+          refs="$(git ls-remote origin "refs/tags/${TAG}" "refs/tags/${TAG}^{}")" ||
+            reject "cannot read the tag from origin"
+          while read -r object ref; do
+            case "$ref" in
+              "refs/tags/${TAG}^{}") peeled="$object" ;;
+              "refs/tags/${TAG}") direct="$object" ;;
+            esac
+          done <<< "$refs"
+          tagged="${peeled:-$direct}"
+          if [[ -z "$tagged" ]]; then
+            reject "the tag no longer exists on origin"
+          fi
           if [[ "$tagged" != "$SHA" ]]; then
-            echo "::error::tag $TAG now points to $tagged, not the pushed commit $SHA"
-            exit 1
+            reject "the tag now points to $tagged"
           fi
+          git fetch --no-tags origin "+refs/heads/${BRANCH}:refs/remotes/origin/${BRANCH}" ||
+            reject "cannot fetch the branch from origin"
           if ! git merge-base --is-ancestor "$SHA" "origin/${BRANCH}"; then
-            echo "::error::commit $SHA of $TAG is not on branch $BRANCH"
-            exit 1
+            reject "the commit is no longer on the branch"
           fi
+          # goreleasekit:end-release-ref-check
 
       - name: Reject an existing release
         env:
@@ -481,6 +504,45 @@ jobs:
           fi
           echo "make_latest=$make_latest" >> "$GITHUB_OUTPUT"
           echo "Current latest: ${current:-none}; mark $TAG as latest: $make_latest"
+
+      - name: Recheck the tagged commit before publishing
+        env:
+          BRANCH: ${{ inputs.release-branch }}
+          SHA: ${{ github.sha }}
+          TAG: ${{ needs.gate.outputs.tag }}
+        run: |
+          # goreleasekit:begin-release-ref-check
+          set -euo pipefail
+          # Every failure of this check goes through reject, the one place
+          # that words the error.
+          reject() {
+            echo "::error::refusing to release tag $TAG (commit $SHA, branch $BRANCH): $1"
+            exit 1
+          }
+          # Ask the remote: the local tag may predate a move or a deletion.
+          # An annotated tag also lists the commit it peels to as TAG^{}.
+          direct="" peeled=""
+          refs="$(git ls-remote origin "refs/tags/${TAG}" "refs/tags/${TAG}^{}")" ||
+            reject "cannot read the tag from origin"
+          while read -r object ref; do
+            case "$ref" in
+              "refs/tags/${TAG}^{}") peeled="$object" ;;
+              "refs/tags/${TAG}") direct="$object" ;;
+            esac
+          done <<< "$refs"
+          tagged="${peeled:-$direct}"
+          if [[ -z "$tagged" ]]; then
+            reject "the tag no longer exists on origin"
+          fi
+          if [[ "$tagged" != "$SHA" ]]; then
+            reject "the tag now points to $tagged"
+          fi
+          git fetch --no-tags origin "+refs/heads/${BRANCH}:refs/remotes/origin/${BRANCH}" ||
+            reject "cannot fetch the branch from origin"
+          if ! git merge-base --is-ancestor "$SHA" "origin/${BRANCH}"; then
+            reject "the commit is no longer on the branch"
+          fi
+          # goreleasekit:end-release-ref-check
 
       - name: Publish with GoReleaser
         uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
