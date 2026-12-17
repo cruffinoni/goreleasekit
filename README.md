@@ -228,6 +228,45 @@ the publish job. Publish jobs share a concurrency group so the "latest"
 decision cannot race. Push one release tag at a time: GitHub keeps at most one
 queued job per concurrency group.
 
+## Release tags
+
+Treat a release tag as immutable. The Go module proxy caches the first content
+it sees for a version and never refetches it, and the checksum database is
+append-only. A tag moved to different code leaves `go install` users on the old
+content, or failing with a `SECURITY ERROR` checksum mismatch.
+
+The gate rejects a push that updates an existing tag. This is a guard against
+an accidental `git push --force`, not a security boundary: deleting a tag and
+pushing it again looks like a first push and passes. What actually blocks a
+second publication is the "no release yet" gate.
+
+### Recovering a failed release
+
+If a release failed before publishing, re-running it cannot fix a moved tag or
+an off-branch commit, because a re-run replays the original push. Deleting and
+re-pushing the tag is safe only when all of these hold:
+
+- no GitHub release exists for the tag (`gh release view vX.Y.Z` fails);
+- nobody has fetched the version through the Go proxy (`go install`, `go get`,
+  `go list -m` or a pkg.go.dev visit);
+- the new commit has the same tree, or only fixes CI or release configuration.
+
+```sh
+git push origin :refs/tags/vX.Y.Z
+git tag -f vX.Y.Z <commit>
+git push origin vX.Y.Z
+```
+
+Otherwise release a new patch version. To warn users off the bad one, publish
+a `retract` directive in `go.mod`.
+
+### Protecting tags
+
+Optionally, add a repository ruleset targeting tags matching `v*` that restricts
+updates and deletions and blocks force pushes, so a release tag cannot be moved
+or deleted by mistake. Keep repository admins on the bypass list: the recovery
+above needs to delete a tag. Check that rulesets are available for your plan.
+
 ## Development
 
 ```sh
