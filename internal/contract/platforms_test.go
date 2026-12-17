@@ -1,6 +1,7 @@
 package contract_test
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -213,6 +214,9 @@ func TestReleasePlatformValidation(t *testing.T) {
 				}
 				if !strings.Contains(out, tt.wantErr) {
 					t.Fatalf("output = %q, want %q", out, tt.wantErr)
+				}
+				if want := "re-running cannot help"; !strings.Contains(out, want) {
+					t.Fatalf("output = %q, want %q", out, want)
 				}
 				return
 			}
@@ -454,8 +458,9 @@ func TestReleaseRefCheck(t *testing.T) {
 	tests := map[string]struct {
 		annotated bool
 		// mutate changes origin after the runner cloned it.
-		mutate  func(t *testing.T, origin string)
-		wantErr string
+		mutate   func(t *testing.T, origin string)
+		wantErr  string
+		wantHint string
 	}{
 		"lightweight tag on branch": {},
 		"annotated tag on branch":   {annotated: true},
@@ -471,7 +476,8 @@ func TestReleaseRefCheck(t *testing.T) {
 				gitRun(t, origin, "commit", "--allow-empty", "-m", "next")
 				gitRun(t, origin, "tag", "-f", tag)
 			},
-			wantErr: "the tag now points to",
+			wantErr:  "the tag now points to",
+			wantHint: "re-push this tag at",
 		},
 		"annotated tag moved": {
 			annotated: true,
@@ -480,14 +486,16 @@ func TestReleaseRefCheck(t *testing.T) {
 				gitRun(t, origin, "commit", "--allow-empty", "-m", "next")
 				gitRun(t, origin, "tag", "-f", "-a", "-m", "again", tag)
 			},
-			wantErr: "the tag now points to",
+			wantErr:  "the tag now points to",
+			wantHint: "re-push this tag at",
 		},
 		"tag deleted": {
 			mutate: func(t *testing.T, origin string) {
 				t.Helper()
 				gitRun(t, origin, "tag", "-d", tag)
 			},
-			wantErr: "the tag no longer exists on origin",
+			wantErr:  "the tag no longer exists on origin",
+			wantHint: "re-push this tag at",
 		},
 		"branch force-pushed": {
 			mutate: func(t *testing.T, origin string) {
@@ -495,7 +503,8 @@ func TestReleaseRefCheck(t *testing.T) {
 				gitRun(t, origin, "reset", "--hard", "HEAD~1")
 				gitRun(t, origin, "commit", "--allow-empty", "-m", "rewritten")
 			},
-			wantErr: "the commit is no longer on the branch",
+			wantErr:  "the commit is no longer on the branch",
+			wantHint: "re-running helps only once this exact commit is reachable",
 		},
 		"branch deleted": {
 			mutate: func(t *testing.T, origin string) {
@@ -503,7 +512,8 @@ func TestReleaseRefCheck(t *testing.T) {
 				gitRun(t, origin, "checkout", "--detach")
 				gitRun(t, origin, "branch", "-D", branch)
 			},
-			wantErr: "cannot fetch the branch from origin",
+			wantErr:  "cannot fetch the branch from origin",
+			wantHint: "re-running may help",
 		},
 	}
 
@@ -542,11 +552,101 @@ func TestReleaseRefCheck(t *testing.T) {
 			if err == nil {
 				t.Fatalf("check succeeded, want error containing %q\n%s", tt.wantErr, out)
 			}
-			for _, want := range []string{tt.wantErr, tag, sha, branch} {
+			for _, want := range []string{tt.wantErr, tt.wantHint, tag, sha, branch} {
 				if !strings.Contains(out, want) {
 					t.Errorf("output missing %q:\n%s", want, out)
 				}
 			}
 		})
+	}
+}
+
+// TestReleaseCIErrors runs the CI failure messages of the release workflow.
+func TestReleaseCIErrors(t *testing.T) {
+	t.Parallel()
+
+	requireTools(t, "bash")
+	script := workflowScript(t, ".github/workflows/release.yml",
+		"goreleasekit:begin-ci-errors", "goreleasekit:end-ci-errors")
+
+	const (
+		workflow = "ci.yml"
+		sha      = "abc123"
+		url      = "https://example.test/run/1"
+	)
+	tests := map[string]struct {
+		outcome string
+		status  string
+		want    []string
+	}{
+		"failure": {
+			outcome: "failure",
+			want:    []string{"concluded 'failure'", url, "re-run CI for this commit, then re-run this release", "release a new version"},
+		},
+		"conclusion timed_out": {
+			outcome: "timed_out",
+			want:    []string{"concluded 'timed_out'", "release a new version"},
+		},
+		"conclusion action_required": {
+			outcome: "action_required",
+			want:    []string{"concluded 'action_required'", "release a new version"},
+		},
+		"conclusion startup_failure": {
+			outcome: "startup_failure",
+			want:    []string{"concluded 'startup_failure'", "release a new version"},
+		},
+		"conclusion stale": {
+			outcome: "stale",
+			want:    []string{"concluded 'stale'", "release a new version"},
+		},
+		"cancelled": {
+			outcome: "cancelled",
+			want:    []string{"was cancelled", "superseded by a newer push", url, "Re-run CI for this commit, then re-run this release", "MIGRATION.md#keep-ci-running-on-the-release-branch"},
+		},
+		"wait deadline": {
+			outcome: "timeout",
+			want:    []string{"within 30 minutes", "status: in_progress", "ci-timeout-minutes", "helps once CI has succeeded"},
+		},
+		"wait deadline before any run": {
+			outcome: "timeout",
+			status:  "-",
+			want:    []string{"within 30 minutes", "status: not started", "ci-timeout-minutes"},
+		},
+	}
+
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			status := cmp.Or(tt.status, "in_progress")
+			if status == "-" {
+				status = ""
+			}
+			out, err := runBashScript(t, t.TempDir(), "set -euo pipefail\n"+script+"ci_failure "+tt.outcome+"\n", map[string]string{
+				"WORKFLOW": workflow, "SHA": sha, "TIMEOUT_MINUTES": "30",
+				"status": status, "url": url,
+			})
+			if err == nil {
+				t.Fatalf("ci_failure succeeded, want exit 1\n%s", out)
+			}
+			for _, want := range append([]string{workflow, sha}, tt.want...) {
+				if !strings.Contains(out, want) {
+					t.Errorf("output missing %q:\n%s", want, out)
+				}
+			}
+		})
+	}
+}
+
+// TestReleaseCIWaitCallsCIFailure asserts the CI wait loop reports through
+// ci_failure, so the tested messages are the ones users see.
+func TestReleaseCIWaitCallsCIFailure(t *testing.T) {
+	t.Parallel()
+
+	text := readRepoFile(t, ".github/workflows/release.yml")
+	for _, call := range []string{`ci_failure "$conclusion"`, `ci_failure timeout`} {
+		if !strings.Contains(text, call) {
+			t.Errorf("release.yml does not call %s", call)
+		}
 	}
 }

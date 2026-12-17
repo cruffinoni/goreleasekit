@@ -119,19 +119,19 @@ jobs:
         run: |
           set -euo pipefail
           if [[ "$EVENT_NAME" != push || "$REF_TYPE" != tag ]]; then
-            echo "::error::releases are published only from tag pushes (got $EVENT_NAME on $REF_TYPE)"
+            echo "::error::releases are published only from tag pushes (got $EVENT_NAME on $REF_TYPE); re-running cannot help, push a version tag to release"
             exit 1
           fi
           if [[ "$CREATED" != true || ! "$BEFORE" =~ ^0+$ ]]; then
-            echo "::error::tag $TAG was updated, not created; moving a release tag is rejected"
+            echo "::error::tag $TAG was updated, not created, and a moved release tag is rejected. Re-running cannot help: it replays the original push, which updated the tag. If no release exists for $TAG and the version was never fetched through the Go proxy, delete the tag and push it again (see \"Release tags\" in the goreleasekit README); otherwise release a new patch version."
             exit 1
           fi
           if [[ "$TAG" != v* || ! "$TAG" =~ $SEMVER_PATTERN ]]; then
-            echo "::error::tag $TAG is not a valid release version (vMAJOR.MINOR.PATCH[-PRERELEASE], no build metadata)"
+            echo "::error::tag $TAG is not a valid release version (vMAJOR.MINOR.PATCH[-PRERELEASE], no build metadata); re-running cannot help, push a correctly named version tag"
             exit 1
           fi
           if [[ ! "$BINARY" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
-            echo "::error::invalid binary name $BINARY"
+            echo "::error::invalid binary name $BINARY; re-running cannot help because it uses the workflow at the tagged commit: fix the binary input in the calling workflow, then push a new version tag"
             exit 1
           fi
           prerelease=false
@@ -150,7 +150,7 @@ jobs:
           set -euo pipefail
           # goreleasekit:begin-platform-validation
           fail() {
-            echo "::error::$1"
+            echo "::error::$1; re-running cannot help because it uses the workflow at the tagged commit: fix the platforms, smoke or smoke-runners input in the calling workflow, then push a new version tag"
             exit 1
           }
 
@@ -242,7 +242,7 @@ jobs:
           # An annotated tag also lists the commit it peels to as TAG^{}.
           direct="" peeled=""
           refs="$(git ls-remote origin "refs/tags/${TAG}" "refs/tags/${TAG}^{}")" ||
-            reject "cannot read the tag from origin"
+            reject "cannot read the tag from origin; re-running may help if this was transient"
           while read -r object ref; do
             case "$ref" in
               "refs/tags/${TAG}^{}") peeled="$object" ;;
@@ -251,15 +251,15 @@ jobs:
           done <<< "$refs"
           tagged="${peeled:-$direct}"
           if [[ -z "$tagged" ]]; then
-            reject "the tag no longer exists on origin"
+            reject "the tag no longer exists on origin; re-running cannot help: push a new version tag, or re-push this tag at $SHA if the conditions in \"Recovering a failed release\" in the goreleasekit README hold"
           fi
           if [[ "$tagged" != "$SHA" ]]; then
-            reject "the tag now points to $tagged"
+            reject "the tag now points to $tagged; re-running cannot help: push a new version tag, or re-push this tag at $SHA if the conditions in \"Recovering a failed release\" in the goreleasekit README hold"
           fi
           git fetch --no-tags origin "+refs/heads/${BRANCH}:refs/remotes/origin/${BRANCH}" ||
-            reject "cannot fetch the branch from origin"
+            reject "cannot fetch the branch from origin; re-running may help if this was transient"
           if ! git merge-base --is-ancestor "$SHA" "origin/${BRANCH}"; then
-            reject "the commit is no longer on the branch"
+            reject "the commit is no longer on the branch; re-running helps only once this exact commit is reachable from the branch again (a merge or fast-forward; squash and rebase do not count), otherwise tag a commit on the branch with a new version"
           fi
           # goreleasekit:end-release-ref-check
 
@@ -270,7 +270,7 @@ jobs:
         run: |
           set -euo pipefail
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
-            echo "::error::a release for $TAG already exists"
+            echo "::error::a release for $TAG already exists; a re-run helps only after that release is deleted (do so only if it is a leftover of a failed run, see \"Recovering a failed release\" in the goreleasekit README); otherwise push a new version tag"
             exit 1
           fi
 
@@ -282,6 +282,23 @@ jobs:
           TIMEOUT_MINUTES: ${{ inputs.ci-timeout-minutes }}
         run: |
           set -euo pipefail
+          # goreleasekit:begin-ci-errors
+          # Exits with the error for a CI outcome that is not success.
+          ci_failure() {
+            case "$1" in
+              cancelled)
+                echo "::error::CI workflow $WORKFLOW was cancelled for $SHA, probably superseded by a newer push: $url. Re-run CI for this commit, then re-run this release (see MIGRATION.md#keep-ci-running-on-the-release-branch in goreleasekit)."
+                ;;
+              timeout)
+                echo "::error::CI workflow $WORKFLOW did not succeed for $SHA within ${TIMEOUT_MINUTES} minutes (status: ${status:-not started}). Re-running this release helps once CI has succeeded for the commit; raise ci-timeout-minutes if CI is just slow."
+                ;;
+              *)
+                echo "::error::CI workflow $WORKFLOW concluded '$1' for $SHA: $url. If the failure was transient, re-run CI for this commit, then re-run this release; otherwise fix the problem and release a new version."
+                ;;
+            esac
+            exit 1
+          }
+          # goreleasekit:end-ci-errors
           deadline=$(( $(date +%s) + TIMEOUT_MINUTES * 60 ))
           while :; do
             # The most recent run for this exact commit decides.
@@ -295,12 +312,10 @@ jobs:
                 echo "CI succeeded: $url"
                 exit 0
               fi
-              echo "::error::CI workflow $WORKFLOW concluded '$conclusion' for $SHA: $url"
-              exit 1
+              ci_failure "$conclusion"
             fi
             if (( $(date +%s) >= deadline )); then
-              echo "::error::CI workflow $WORKFLOW did not succeed for $SHA within ${TIMEOUT_MINUTES} minutes (status: ${status:-not started})"
-              exit 1
+              ci_failure timeout
             fi
             echo "Waiting for $WORKFLOW on $SHA (status: ${status:-not started})"
             sleep 20
@@ -481,7 +496,7 @@ jobs:
             exit 0
           fi
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
-            echo "::error::a release for $TAG already exists"
+            echo "::error::a release for $TAG already exists; a re-run helps only after that release is deleted (do so only if it is a leftover of a failed run, see \"Recovering a failed release\" in the goreleasekit README); otherwise push a new version tag"
             exit 1
           fi
           current="$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq .tag_name 2> /dev/null || true)"
@@ -523,7 +538,7 @@ jobs:
           # An annotated tag also lists the commit it peels to as TAG^{}.
           direct="" peeled=""
           refs="$(git ls-remote origin "refs/tags/${TAG}" "refs/tags/${TAG}^{}")" ||
-            reject "cannot read the tag from origin"
+            reject "cannot read the tag from origin; re-running may help if this was transient"
           while read -r object ref; do
             case "$ref" in
               "refs/tags/${TAG}^{}") peeled="$object" ;;
@@ -532,15 +547,15 @@ jobs:
           done <<< "$refs"
           tagged="${peeled:-$direct}"
           if [[ -z "$tagged" ]]; then
-            reject "the tag no longer exists on origin"
+            reject "the tag no longer exists on origin; re-running cannot help: push a new version tag, or re-push this tag at $SHA if the conditions in \"Recovering a failed release\" in the goreleasekit README hold"
           fi
           if [[ "$tagged" != "$SHA" ]]; then
-            reject "the tag now points to $tagged"
+            reject "the tag now points to $tagged; re-running cannot help: push a new version tag, or re-push this tag at $SHA if the conditions in \"Recovering a failed release\" in the goreleasekit README hold"
           fi
           git fetch --no-tags origin "+refs/heads/${BRANCH}:refs/remotes/origin/${BRANCH}" ||
-            reject "cannot fetch the branch from origin"
+            reject "cannot fetch the branch from origin; re-running may help if this was transient"
           if ! git merge-base --is-ancestor "$SHA" "origin/${BRANCH}"; then
-            reject "the commit is no longer on the branch"
+            reject "the commit is no longer on the branch; re-running helps only once this exact commit is reachable from the branch again (a merge or fast-forward; squash and rebase do not count), otherwise tag a commit on the branch with a new version"
           fi
           # goreleasekit:end-release-ref-check
 
