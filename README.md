@@ -183,7 +183,7 @@ jobs:
 
 The workflow publishes only after every gate passes:
 
-1. The event is a push that **created** a tag. Moved or force-updated tags are rejected.
+1. The event is a push that **created** a tag. Moved or force-updated tags are rejected; see [Release tags](#release-tags).
 2. The tag is valid and has no release yet.
 3. The tagged commit is on `release-branch` (default `master`).
 4. The `ci-workflow` (default `ci.yml`) succeeded for that exact commit. The wait is bounded by `ci-timeout-minutes` (default 30) and a failed run stops the release. See [release-branch CI concurrency](MIGRATION.md#keep-ci-running-on-the-release-branch) to keep a later push from cancelling the run.
@@ -235,21 +235,28 @@ it sees for a version and never refetches it, and the checksum database is
 append-only. A tag moved to different code leaves `go install` users on the old
 content, or failing with a `SECURITY ERROR` checksum mismatch.
 
-The gate rejects a push that updates an existing tag. This is a guard against
-an accidental `git push --force`, not a security boundary: deleting a tag and
-pushing it again looks like a first push and passes. What actually blocks a
-second publication is the "no release yet" gate.
+The first gate rejects a push that updates an existing tag. It stays as a guard
+against an accidental `git push --force`, not a security boundary: deleting a
+tag and pushing it again looks like a first push and passes. What blocks a
+second publication is the "no release yet" check (gate 2).
 
 ### Recovering a failed release
 
-If a release failed before publishing, re-running it cannot fix a moved tag or
-an off-branch commit, because a re-run replays the original push. Deleting and
-re-pushing the tag is safe only when all of these hold:
+A re-run replays the original push, so it cannot fix a moved tag. After a
+failed release:
 
-- no GitHub release exists for the tag (`gh release view vX.Y.Z` fails);
-- nobody has fetched the version through the Go proxy (`go install`, `go get`,
-  `go list -m` or a pkg.go.dev visit);
-- the new commit has the same tree, or only fixes CI or release configuration.
+- If the tagged commit left `release-branch`, a re-run passes only once the
+  commit is merged back. Otherwise tag a commit that is on the branch.
+- To reuse the same tag, delete and re-push it. This is safe only when all of
+  these hold:
+  - no GitHub release exists for the tag (`gh release view vX.Y.Z` fails). If a
+    failed run left a partial or draft release, delete it first with
+    `gh release delete vX.Y.Z --yes`, and only if nobody has downloaded its
+    assets;
+  - nobody fetched the version through the Go proxy (`go install`, `go get`,
+    `go list -m` or a pkg.go.dev visit). Do not probe the proxy to check: the
+    request itself caches the version. If you can't rule out a fetch, the
+    re-pushed tag must point at a commit with an identical tree.
 
 ```sh
 git push origin :refs/tags/vX.Y.Z
@@ -257,15 +264,17 @@ git tag -f vX.Y.Z <commit>
 git push origin vX.Y.Z
 ```
 
-Otherwise release a new patch version. To warn users off the bad one, publish
-a `retract` directive in `go.mod`.
+Otherwise release a new patch version whose `go.mod` retracts the bad one
+(`retract vX.Y.Z`). Retracted versions stay available, but `go get` and
+`go list -m -u` warn about them.
 
 ### Protecting tags
 
-Optionally, add a repository ruleset targeting tags matching `v*` that restricts
-updates and deletions and blocks force pushes, so a release tag cannot be moved
-or deleted by mistake. Keep repository admins on the bypass list: the recovery
-above needs to delete a tag. Check that rulesets are available for your plan.
+Recommended: add a tag ruleset on `v*` that restricts updates and deletions and
+blocks force pushes, so a release tag cannot be moved or deleted by mistake.
+Rulesets on private repositories need a paid plan; public repositories on Free
+have them. Keep repository admins on the bypass list, since recovery deletes a
+tag.
 
 ## Development
 
