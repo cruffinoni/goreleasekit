@@ -47,7 +47,7 @@ or later is required.
 ## Quick start
 
 1. Copy [`templates/goreleaser.yaml`](templates/goreleaser.yaml) to `.goreleaser.yaml`. Edit the values marked EDIT: `project_name` (your binary name), `builds[0].main` (your main package) and `builds[0].goos` (only when you do not ship linux, darwin and windows).
-2. Add the two caller workflows from [`examples/hello/workflows`](examples/hello/workflows) to `.github/workflows/`. They call goreleasekit at `@v0.1.0`; pin a commit SHA instead if you need an unreleased change.
+2. Add the two caller workflows from [`examples/hello/workflows`](examples/hello/workflows) to `.github/workflows/`. They call goreleasekit at `@v0.1.0`; pin a commit SHA instead if you need an unreleased change. Keep the `concurrency:` block in `ci.yml`, and replace `master` there if your release branch differs.
 3. Wire the packages into your CLI (see below, or the full [example](examples/hello/main.go)).
 4. Copy [`scripts/install.sh`](scripts/install.sh) and [`scripts/install.ps1`](scripts/install.ps1). Set `DEFAULT_REPO` / `DEFAULT_BINARY` (`$DefaultRepo` / `$DefaultBinary`).
 5. Copy [`scripts/release.sh`](scripts/release.sh) (needs `git`, `gh` and `jq`). Release with `scripts/release.sh v1.0.0`: it refuses to tag unless the working tree is clean, `HEAD` is the pushed tip of the release branch, CI succeeded for it, and no tag or release exists for the version. It then pushes only the new annotated tag. Use `--branch`, `--remote` and `--ci-workflow` when you differ from `master`, `origin` and `ci.yml`.
