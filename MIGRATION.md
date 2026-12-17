@@ -100,7 +100,7 @@ script that injects the other `buildinfo` values.
 ## 7. Test the migration
 
 1. Run your tests, plus a local `goreleaser release --snapshot --clean`.
-2. Merge, then push a prerelease tag: `git tag v1.5.0-rc.1 && git push origin v1.5.0-rc.1`.
+2. Merge, copy `scripts/release.sh` into your repository, then tag a prerelease with `scripts/release.sh v1.5.0-rc.1`. It refuses until CI has succeeded for `HEAD`.
 3. Check that the release is marked as a prerelease and **not** latest, and that `checksums.txt` and both architectures of every selected platform are attached.
 4. From the previous version, run `mytool update --version v1.5.0-rc.1`. Then run `install.sh --version 1.5.0-rc.1` and `install.ps1 -Version 1.5.0-rc.1`.
-5. Push the stable tag. Check that it becomes latest and that a default `mytool update` picks it up.
+5. Tag the stable version with `scripts/release.sh`. Check that it becomes latest and that a default `mytool update` picks it up.

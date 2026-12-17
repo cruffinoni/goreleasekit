@@ -16,6 +16,7 @@ goreleasekit gives every project the same contract and the same code:
 | [`.github/workflows/go-ci.yml`](.github/workflows/go-ci.yml) | Reusable cross-platform Go CI. |
 | [`templates/goreleaser.yaml`](templates/goreleaser.yaml) | GoReleaser v2 configuration implementing the contract. |
 | [`scripts/install.sh`](scripts/install.sh), [`scripts/install.ps1`](scripts/install.ps1) | Installers for Linux/macOS and Windows. |
+| [`scripts/release.sh`](scripts/release.sh) | Tags and pushes a release only when the commit is ready. |
 
 The Go packages depend only on the standard library, plus `golang.org/x/sys`
 on Windows for the registry. They do not depend on any CLI framework. Go 1.27
@@ -49,7 +50,7 @@ or later is required.
 2. Add the two caller workflows from [`examples/hello/workflows`](examples/hello/workflows) to `.github/workflows/`. They call goreleasekit at `@v0.1.0`; pin a commit SHA instead if you need an unreleased change.
 3. Wire the packages into your CLI (see below, or the full [example](examples/hello/main.go)).
 4. Copy [`scripts/install.sh`](scripts/install.sh) and [`scripts/install.ps1`](scripts/install.ps1). Set `DEFAULT_REPO` / `DEFAULT_BINARY` (`$DefaultRepo` / `$DefaultBinary`).
-5. Release: `git tag v1.0.0 && git push origin v1.0.0`.
+5. Copy [`scripts/release.sh`](scripts/release.sh) (needs `git`, `gh` and `jq`). Release with `scripts/release.sh v1.0.0`: it refuses to tag unless the working tree is clean, `HEAD` is the pushed tip of the release branch, CI succeeded for it, and no tag or release exists for the version. It then pushes only the new annotated tag. Use `--branch`, `--remote` and `--ci-workflow` when you differ from `master`, `origin` and `ci.yml`.
 
 ### Version command
 
