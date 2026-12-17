@@ -26,7 +26,9 @@
 # linux, darwin and windows; it must match the `goos` values of the GoReleaser
 # configuration. Both architectures (amd64 and arm64) are required for every
 # selected operating system. `smoke-runners` defaults to one hosted runner per
-# selected platform.
+# selected platform. `smoke: false` skips the smoke job when CI already covers
+# it; the snapshot still verifies archive names and checksums, but no extracted
+# archive is executed.
 name: goreleasekit release
 
 on:
@@ -76,6 +78,13 @@ on:
           empty, one hosted runner is derived per selected platform.
         type: string
         default: ""
+      smoke:
+        description: >-
+          Run the smoke job. Set to false to skip it when CI already runs the
+          binary; archives are then verified but never executed. Incompatible
+          with a non-empty smoke-runners.
+        type: boolean
+        default: true
 
 permissions: {}
 
@@ -134,6 +143,7 @@ jobs:
         env:
           PLATFORMS: ${{ inputs.platforms }}
           SMOKE_RUNNERS: ${{ inputs.smoke-runners }}
+          SMOKE: ${{ inputs.smoke }}
         run: |
           set -euo pipefail
           # goreleasekit:begin-platform-validation
@@ -160,7 +170,12 @@ jobs:
           fi
           platforms="$(jq -c . <<< "$PLATFORMS")"
 
-          if [[ -z "${SMOKE_RUNNERS//[[:space:]]/}" ]]; then
+          if [[ "${SMOKE:-true}" == false ]]; then
+            if [[ -n "${SMOKE_RUNNERS//[[:space:]]/}" ]]; then
+              fail "smoke-runners must be empty when smoke is false"
+            fi
+            smoke='[]'
+          elif [[ -z "${SMOKE_RUNNERS//[[:space:]]/}" ]]; then
             smoke="$(jq -cn --argjson platforms "$platforms" '
               [ $platforms[] as $os
                 | {linux: ["ubuntu-latest", "amd64"], darwin: ["macos-latest", "arm64"], windows: ["windows-latest", "amd64"]}[$os] as $target
@@ -343,6 +358,8 @@ jobs:
   smoke:
     name: Smoke test ${{ matrix.os }}/${{ matrix.arch }}
     needs: [gate, snapshot]
+    # An empty matrix is invalid, so the whole job is skipped instead.
+    if: ${{ inputs.smoke }}
     runs-on: ${{ matrix.runner }}
     permissions: {}
     strategy:
@@ -399,7 +416,16 @@ jobs:
 
   publish:
     name: Publish release
-    needs: [gate, smoke]
+    needs: [gate, snapshot, smoke]
+    # A skipped smoke job would skip publish; !cancelled() lets publish run
+    # while the explicit result checks still block any failed or cancelled
+    # gate. Smoke may be skipped only when it was disabled.
+    if: >-
+      ${{ !cancelled()
+      && needs.gate.result == 'success'
+      && needs.snapshot.result == 'success'
+      && (inputs.smoke && needs.smoke.result == 'success'
+      || !inputs.smoke && needs.smoke.result == 'skipped') }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
