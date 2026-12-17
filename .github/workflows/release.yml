@@ -19,8 +19,8 @@
 # valid version tag; the tagged commit belongs to the release branch; the CI
 # workflow succeeded for that exact commit; the GoReleaser configuration is
 # valid; and snapshot binaries extracted from the archives run on every smoke
-# test runner. Stable releases become "latest" only when they are newer than
-# the current latest release; prereleases never do.
+# test runner (unless `smoke` is false). Stable releases become "latest" only
+# when they are newer than the current latest release; prereleases never do.
 #
 # `platforms` narrows the published operating systems to a non-empty subset of
 # linux, darwin and windows; it must match the `goos` values of the GoReleaser
