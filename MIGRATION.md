@@ -105,11 +105,11 @@ If your CI workflow cancels older runs in the same concurrency group, keep that 
 
 ```yaml
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.ref == 'refs/heads/master' && github.sha || github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
 ```
 
-Replace `master` with the branch configured as `release-branch` if it differs. This protects a running release-branch CI run; with GitHub's default queue, a newer run in the same group can still replace a pending one.
+Replace `master` in both places with your `release-branch` input if it differs. GitHub keeps at most one pending run per concurrency group and cancels it when a newer run arrives, even when `cancel-in-progress` is false, so the example gives each release-branch commit its own group. Release-branch CI runs can then overlap.
 
 ## 7. Test the migration
 
