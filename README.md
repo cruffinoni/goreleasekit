@@ -9,7 +9,7 @@ goreleasekit gives every project the same contract and the same code:
 | --- | --- |
 | [`semver`](semver) | Parses, validates, normalises and compares release versions. |
 | [`buildinfo`](buildinfo) | Exposes version, commit and build time from linker flags, falling back to Go build info. |
-| [`release`](release) | Artifact naming, supported platforms and latest-release discovery without the GitHub API. |
+| [`release`](release) | Artifact naming, supported platforms and latest-release discovery, without the GitHub API by default or through the authenticated REST API for private repositories. |
 | [`updater`](updater) | Downloads, verifies and safely replaces the running executable. |
 | [`installer`](installer) | Installs an executable into the per-user bin directory, optionally updating the Windows user PATH. |
 | [`.github/workflows/release.yml`](.github/workflows/release.yml) | Reusable, gated release workflow. |
@@ -116,8 +116,47 @@ Calls respect context cancellation and an overall timeout (`WithTimeout`,
 default 10 minutes). You can inject the HTTP client (`WithHTTPClient`) and the
 base URL (`WithBaseURL`) for proxies, mirrors and tests. Errors wrap sentinels
 (`ErrChecksumMismatch`, `ErrUnsafeArchive`, `ErrAssetNotFound`, `ErrTooLarge`,
-`release.ErrNoRelease`, `release.ErrUnsupportedPlatform`, …) so you can check
+`ErrUnauthorized`, `release.ErrNoRelease`, `release.ErrUnsupportedPlatform`, …) so you can check
 them with `errors.Is`.
+
+### Private repositories and GitHub Enterprise
+
+The web endpoints that discovery and downloads use by default need no token,
+so they only serve public repositories. A private repository, on github.com
+or GitHub Enterprise, redirects them to a login page, even when the request
+carries a token. Use `WithAPI` to go through the REST API instead:
+
+```go
+u, err := updater.New(repo, "mytool",
+	updater.WithAPI("https://api.github.com", func(ctx context.Context) (string, error) {
+		return os.Getenv("GITHUB_TOKEN"), nil
+	}),
+)
+```
+
+- The API base URL is `https://api.github.com`, `https://api.SUBDOMAIN.ghe.com`
+  (GitHub Enterprise Cloud with data residency) or `https://HOST/api/v3`
+  (GitHub Enterprise Server). `WithAPI` cannot be combined with `WithBaseURL`.
+- The latest release comes from `GET /repos/OWNER/REPO/releases/latest`.
+  Assets are found in `GET /repos/OWNER/REPO/releases/tags/TAG` and downloaded
+  from `GET /repos/OWNER/REPO/releases/assets/ID` with
+  `Accept: application/octet-stream`.
+- The token function runs before every API request, so it can resolve the
+  token lazily, for example from `gh auth token`. Cache the value if that is
+  slow. An empty token sends unauthenticated requests.
+- The token is sent as `Authorization: Bearer TOKEN` to the API host only. It
+  is dropped when the asset download redirects to another host.
+- A missing, expired or under-privileged token fails with `ErrUnauthorized`
+  (`release.ErrUnauthorized`). A missing release or asset fails with
+  `ErrAssetNotFound`.
+- API requests count against the GitHub API rate limit. The checksum, archive
+  and verification steps are unchanged.
+
+`release.NewClient` accepts the same mode through `release.WithAPI`. Use
+`Client.AssetRequest` instead of `AssetURL` to get a download request that
+works in both modes.
+
+The installer scripts still use only the web endpoints.
 
 ### Install command
 
