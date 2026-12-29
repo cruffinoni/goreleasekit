@@ -138,3 +138,74 @@ func TestFetchCancellationMidStream(t *testing.T) {
 		t.Fatalf("Fetch() error = %v, want context.Canceled", err)
 	}
 }
+
+func TestFetchUnauthorized(t *testing.T) {
+	t.Parallel()
+
+	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden} {
+		srv := serve(t, func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(status)
+		})
+		_, err := download.Fetch(t.Context(), srv.Client(), srv.URL, &bytes.Buffer{}, download.Options{Limit: 10})
+		if !errors.Is(err, download.ErrUnauthorized) {
+			t.Fatalf("%d: error = %v, want ErrUnauthorized", status, err)
+		}
+	}
+}
+
+func TestFetchRequestDropsAuthorizationOnCrossHostRedirect(t *testing.T) {
+	t.Parallel()
+
+	var storageAuth []string
+	storage := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		storageAuth = append(storageAuth, r.Header.Get("Authorization"))
+		_, _ = w.Write([]byte("payload"))
+	})
+	var apiAuth []string
+	api := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		apiAuth = append(apiAuth, r.Header.Get("Authorization"))
+		if r.URL.Path == "/asset" {
+			http.Redirect(w, r, "/moved", http.StatusFound)
+			return
+		}
+		http.Redirect(w, r, storage.URL+"/blob", http.StatusFound)
+	})
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, api.URL+"/asset", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer secret")
+	var buf bytes.Buffer
+	if _, err := download.FetchRequest(api.Client(), req, &buf, download.Options{Limit: 100}); err != nil {
+		t.Fatalf("FetchRequest() error = %v", err)
+	}
+	if buf.String() != "payload" {
+		t.Fatalf("body = %q", buf.String())
+	}
+	if len(apiAuth) != 2 || apiAuth[0] != "Bearer secret" || apiAuth[1] != "Bearer secret" {
+		t.Errorf("same-host Authorization = %q, want the token on both requests", apiAuth)
+	}
+	if len(storageAuth) != 1 || storageAuth[0] != "" {
+		t.Errorf("cross-host Authorization = %q, want none", storageAuth)
+	}
+}
+
+func TestFetchRequestKeepsCallerRedirectPolicy(t *testing.T) {
+	t.Parallel()
+
+	srv := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/elsewhere", http.StatusFound)
+	})
+	errStop := errors.New("no redirects")
+	client := *srv.Client()
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return errStop }
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := download.FetchRequest(&client, req, &bytes.Buffer{}, download.Options{Limit: 10}); !errors.Is(err, errStop) {
+		t.Fatalf("FetchRequest() error = %v, want the caller's redirect error", err)
+	}
+}

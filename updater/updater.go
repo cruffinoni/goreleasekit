@@ -2,7 +2,8 @@
 // GitHub release.
 //
 // An update resolves the target release (the latest stable release via the
-// /releases/latest redirect, or an explicit version), downloads checksums.txt
+// /releases/latest redirect, or through the REST API with WithAPI, or an
+// explicit version), downloads checksums.txt
 // and the platform archive with size bounds, verifies the archive's SHA-256
 // digest before reading it, extracts the executable while rejecting unsafe
 // entries, and swaps it in place: an atomic rename on Unix, and a
@@ -43,8 +44,12 @@ var (
 	// prerelease, which the release pipeline never produces.
 	ErrPrereleaseLatest = errors.New("latest release is a prerelease")
 	// ErrAssetNotFound is returned when the release has no archive or
-	// checksum entry for the platform.
-	ErrAssetNotFound = errors.New("release asset not found")
+	// checksum entry for the platform. It is release.ErrAssetNotFound.
+	ErrAssetNotFound = release.ErrAssetNotFound
+	// ErrUnauthorized is returned when a client configured with WithAPI is
+	// denied access, typically because the token is missing or expired. It
+	// is release.ErrUnauthorized.
+	ErrUnauthorized = release.ErrUnauthorized
 	// ErrChecksumMismatch is returned when the archive digest differs from
 	// checksums.txt or checksums.txt is malformed.
 	ErrChecksumMismatch = errors.New("checksum verification failed")
@@ -114,6 +119,8 @@ func translateDownloadError(err error) error {
 		return fmt.Errorf("%w: %w", ErrAssetNotFound, err)
 	case errors.Is(err, download.ErrTooLarge):
 		return fmt.Errorf("%w: %w", ErrTooLarge, err)
+	case errors.Is(err, download.ErrUnauthorized):
+		return fmt.Errorf("%w: %w", ErrUnauthorized, err)
 	default:
 		return err
 	}
@@ -121,7 +128,7 @@ func translateDownloadError(err error) error {
 
 // New returns an Updater for binary published in repo. Options override the
 // defaults: the running platform and executable, http.Client{} and
-// https://github.com.
+// https://github.com, or the REST API given to WithAPI.
 func New(repo release.Repository, binary string, opts ...Option) (*Updater, error) {
 	cfg := config{
 		httpClient:     &http.Client{},
@@ -145,6 +152,16 @@ func New(repo release.Repository, binary string, opts ...Option) (*Updater, erro
 		return nil, errors.New("new updater: timeout and size limits must be positive")
 	}
 	clientOpts := []release.ClientOption{release.WithHTTPClient(cfg.httpClient)}
+	if cfg.apiURL != "" {
+		if cfg.baseURL != "" {
+			return nil, errors.New("new updater: WithBaseURL and WithAPI are mutually exclusive")
+		}
+		api, err := release.ParseBaseURL(cfg.apiURL)
+		if err != nil {
+			return nil, fmt.Errorf("new updater: %w", err)
+		}
+		clientOpts = append(clientOpts, release.WithAPI(api, cfg.token))
+	}
 	if cfg.baseURL != "" {
 		base, err := release.ParseBaseURL(cfg.baseURL)
 		if err != nil {
@@ -173,14 +190,23 @@ func (u *Updater) latestStable(ctx context.Context) (release.Release, error) {
 	return rel, nil
 }
 
+// fetch downloads the named asset of rel into w.
+func (u *Updater) fetch(ctx context.Context, rel release.Release, asset string, w io.Writer, opts download.Options) error {
+	req, err := u.client.AssetRequest(ctx, rel, asset)
+	if err != nil {
+		return err
+	}
+	_, err = download.FetchRequest(u.cfg.httpClient, req, w, opts)
+	return translateDownloadError(err)
+}
+
 // checksums downloads checksums.txt and ensures it lists asset.
 func (u *Updater) checksums(ctx context.Context, rel release.Release, asset string) (checksum.Manifest, error) {
 	u.cfg.progress(Progress{Stage: StageChecksums, Release: rel})
 	var buf bytes.Buffer
-	_, err := download.Fetch(ctx, u.cfg.httpClient, u.client.AssetURL(rel, release.ChecksumsFile), &buf,
-		download.Options{Limit: maxChecksumsSize})
+	err := u.fetch(ctx, rel, release.ChecksumsFile, &buf, download.Options{Limit: maxChecksumsSize})
 	if err != nil {
-		return nil, fmt.Errorf("download %s: %w", release.ChecksumsFile, translateDownloadError(err))
+		return nil, fmt.Errorf("download %s: %w", release.ChecksumsFile, err)
 	}
 	manifest, err := checksum.Parse(&buf)
 	if err != nil {
@@ -207,14 +233,14 @@ func (u *Updater) downloadArchive(ctx context.Context, rel release.Release, asse
 	}
 
 	hash := sha256.New()
-	_, err = download.Fetch(ctx, u.cfg.httpClient, u.client.AssetURL(rel, asset), io.MultiWriter(f, hash), download.Options{
+	err = u.fetch(ctx, rel, asset, io.MultiWriter(f, hash), download.Options{
 		Limit: u.cfg.maxArchiveSize,
 		Progress: func(done, total int64) {
 			u.cfg.progress(Progress{Stage: StageDownload, Release: rel, Done: done, Total: total})
 		},
 	})
 	if err != nil {
-		return fail(fmt.Errorf("download %s: %w", asset, translateDownloadError(err)))
+		return fail(fmt.Errorf("download %s: %w", asset, err))
 	}
 	if err := f.Close(); err != nil {
 		return fail(fmt.Errorf("write temporary archive: %w", err))

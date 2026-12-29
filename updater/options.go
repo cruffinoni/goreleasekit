@@ -19,6 +19,8 @@ const (
 type config struct {
 	httpClient     *http.Client
 	baseURL        string
+	apiURL         string
+	token          release.TokenFunc
 	platform       release.Platform
 	executable     string
 	progress       ProgressFunc
@@ -42,6 +44,20 @@ func WithHTTPClient(c *http.Client) Option {
 // URL; New validates it.
 func WithBaseURL(u string) Option {
 	return func(cfg *config) { cfg.baseURL = u }
+}
+
+// WithAPI resolves and downloads releases through the authenticated GitHub
+// REST API rooted at apiBaseURL instead of the web endpoints, so private
+// repositories and GitHub Enterprise work. Examples: https://api.github.com,
+// https://api.SUBDOMAIN.ghe.com, https://HOST/api/v3. token is called before
+// every API request; the token is never sent to the storage host the asset
+// download redirects to. It cannot be combined with WithBaseURL; New
+// validates both.
+func WithAPI(apiBaseURL string, token release.TokenFunc) Option {
+	return func(cfg *config) {
+		cfg.apiURL = apiBaseURL
+		cfg.token = token
+	}
 }
 
 // WithPlatform selects the release platform instead of the running one. It
